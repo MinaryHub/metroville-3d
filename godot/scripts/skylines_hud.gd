@@ -22,8 +22,11 @@ signal load_requested(slot: String)
 signal map_mode_toggled
 signal scenario_requested(id: String)
 signal tutorial_requested
+signal tutorial_prev
 signal tutorial_skip
 signal tutorial_quit
+signal tutorial_action(action_id: String)
+signal tutorial_focus
 signal ai_chat_toggled
 signal ui_size_changed(idx: int)
 signal cancel_requested
@@ -209,8 +212,31 @@ var _sc_lbl: Label
 var _result_panel: PanelContainer
 var _result_lbl: Label
 var _tut_panel: PanelContainer
+var _tut_mini: PanelContainer
+var _tut_mini_lbl: Label
+var _tut_badge: Label
 var _tut_title: Label
+var _tut_summary: Label
+var _tut_prog: ProgressBar
 var _tut_text: Label
+var _tut_check_box: VBoxContainer
+var _tut_hint_box: PanelContainer
+var _tut_hint_lbl: Label
+var _tut_tip_lbl: Label
+var _tut_btn_action: Button
+var _tut_btn_focus: Button
+var _tut_btn_prev: Button
+var _tut_btn_next: Button
+var _tut_collapsed: bool = false
+var _tut_cur_action: String = ""
+var _tut_step_idx: int = 0
+var _tut_step_n: int = 1
+var _tut_step_title: String = ""
+var _tut_targets: Dictionary = {}
+var _tut_hl_key: String = ""
+var _tut_hl_ring: Panel
+var _tut_hl_tag: PanelContainer
+var _tut_hl_tag_lbl: Label
 var _rci_fills: Dictionary = {}
 var _spd_buttons: Array[Button] = []
 var _cat_buttons: Dictionary = {}
@@ -407,6 +433,29 @@ func close_inspector() -> void:
 
 func select_tool_external(cat: String) -> void:
 	_select_category(cat)
+
+func select_tool_item(cat: String, item_key: String = "") -> void:
+	if _active_cat != cat:
+		_select_category(cat)
+	if item_key != "" and _item_buttons.has(item_key):
+		var b: Button = _item_buttons[item_key]
+		if not b.disabled:
+			b.pressed.emit()
+
+func open_panel_by_key(key: String) -> void:
+	match key:
+		"infoview":
+			if not _iv_panel.visible:
+				_toggle_panel(_iv_panel)
+		"econ":
+			if not _econ_panel.visible:
+				_toggle_panel(_econ_panel)
+		"policy":
+			if not _policy_panel.visible:
+				_toggle_panel(_policy_panel)
+		"stats":
+			if not _stats_panel.visible:
+				_toggle_panel(_stats_panel)
 
 func reset_tools() -> void:
 	_select_category("")
@@ -681,6 +730,7 @@ func _process(_delta: float) -> void:
 	for p in _ui_panels:
 		if is_instance_valid(p) and p.visible:
 			_fit_panel(p, vp)
+	_update_tutorial_highlight()
 
 # The news ticker sits between the top-left and top-right button rows; on narrow screens it is centred in the
 # gap between them and shortened instead of sliding under the buttons
@@ -793,18 +843,22 @@ func _build_top_left() -> void:
 	var b_iv := _icon_btn("eye", Vector2(44, 44), "정보 뷰 (I)", Color(0.06, 0.40, 0.62))
 	b_iv.pressed.connect(func(): _toggle_panel(_iv_panel))
 	hb.add_child(_reg(b_iv))
+	_tut_targets["infoview"] = b_iv
 	var b_econ := _icon_btn("money", Vector2(44, 44), "예산 · 세금 (F1)")
 	b_econ.pressed.connect(func(): _toggle_panel(_econ_panel))
 	hb.add_child(_reg(b_econ))
+	_tut_targets["econ"] = b_econ
 	var b_ms := _icon_btn("milestone", Vector2(44, 44), "도시 등급 (F2)")
 	b_ms.pressed.connect(func(): _toggle_panel(_ms_panel))
 	hb.add_child(_reg(b_ms))
 	var b_st := _icon_btn("chart", Vector2(44, 44), "도시 통계: 인구 구조·집값·환경 (F3)")
 	b_st.pressed.connect(func(): _toggle_panel(_stats_panel))
 	hb.add_child(_reg(b_st))
+	_tut_targets["stats"] = b_st
 	var b_po := _icon_btn("policy", Vector2(44, 44), "정책 (P)")
 	b_po.pressed.connect(func(): _toggle_panel(_policy_panel))
 	hb.add_child(_reg(b_po))
+	_tut_targets["policy"] = b_po
 	var b_tr := _icon_btn("bus", Vector2(44, 44), "대중교통 노선 관리 (F4)")
 	b_tr.pressed.connect(func(): _toggle_panel(_transit_panel))
 	hb.add_child(_reg(b_tr))
@@ -909,6 +963,8 @@ func _build_dock() -> void:
 		b.pressed.connect(func(): speed_changed.emit(mult))
 		_spd_buttons.append(b)
 		spd.add_child(b)
+		if it[0] == "fast":
+			_tut_targets["speed"] = b
 
 	hb.add_child(_vsep())
 
@@ -970,6 +1026,7 @@ func _build_dock() -> void:
 		var key: String = c[0]
 		b.pressed.connect(func(): _select_category("" if _active_cat == key else key))
 		_cat_buttons[key] = b
+		_tut_targets[key] = b
 		cats.add_child(b)
 	var spacer2 := Control.new(); spacer2.size_flags_horizontal = Control.SIZE_EXPAND_FILL; spacer2.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hb.add_child(spacer2)
@@ -1115,6 +1172,8 @@ func set_tray_collapsed(collapsed: bool) -> void:
 func auto_collapse_for_touch_work() -> void:
 	if _touch_ui and not _tray_collapsed and _active_cat != "" and _active_cat != "bulldoze":
 		set_tray_collapsed(true)
+	if _touch_ui and _tut_panel != null and _tut_panel.visible and not _tut_collapsed:
+		set_tutorial_collapsed(true)
 
 func _item_card(key: String, icon: String, name_s: String, cost_s: String, tip: String, icon_col: Color = Color(0.92, 0.96, 1.0)) -> Button:
 	var b := Button.new()
@@ -2583,40 +2642,339 @@ func refresh_scenario(sim: CitySimulation) -> void:
 	_sc_lbl.text = "\n".join(lines)
 
 func _build_tutorial_panel() -> void:
-	_tut_panel = _panel(Color(0.05, 0.12, 0.20, 0.95), 12, 10)
-	_tut_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_tut_panel.offset_left = -250; _tut_panel.offset_right = 250; _tut_panel.offset_top = 74
+	# Main guided tutorial card (top-right, clear of center viewport and left-side InfoView)
+	_tut_panel = _panel(Color(0.05, 0.10, 0.17, 0.96), 14, 12)
+	var tsb := _tut_panel.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
+	tsb.border_color = Color(1.0, 0.82, 0.28, 0.72)
+	tsb.set_border_width_all(2)
+	_tut_panel.add_theme_stylebox_override("panel", tsb)
+	_tut_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_tut_panel.offset_left = -396; _tut_panel.offset_right = -14; _tut_panel.offset_top = 64
+	_tut_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	_tut_panel.visible = false
 	_root.add_child(_reg(_tut_panel))
+
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 6)
+	vb.add_theme_constant_override("separation", 7)
+	vb.custom_minimum_size = Vector2(356, 0)
 	_tut_panel.add_child(vb)
-	_tut_title = _label("", 15, Color(1.0, 0.86, 0.40))
-	vb.add_child(_tut_title)
-	_tut_text = _label("", 13)
+
+	# Header: step badge + title + collapse toggle
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 8)
+	vb.add_child(head)
+	var bdg_p := PanelContainer.new()
+	var bdg_sb := StyleBoxFlat.new()
+	bdg_sb.bg_color = Color(0.95, 0.74, 0.14, 0.95)
+	bdg_sb.set_corner_radius_all(8)
+	bdg_sb.set_content_margin_all(4)
+	bdg_sb.content_margin_left = 8; bdg_sb.content_margin_right = 8
+	bdg_p.add_theme_stylebox_override("panel", bdg_sb)
+	_tut_badge = _label("1 / 11", 12, Color(0.06, 0.08, 0.12))
+	bdg_p.add_child(_tut_badge)
+	head.add_child(bdg_p)
+
+	_tut_title = _label("", 15, Color(1.0, 0.90, 0.48))
+	_tut_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(_tut_title)
+
+	var b_fold := Button.new()
+	b_fold.text = "▾ 접기"
+	b_fold.custom_minimum_size = Vector2(62, 26)
+	b_fold.focus_mode = Control.FOCUS_NONE
+	b_fold.add_theme_font_size_override("font_size", 11)
+	b_fold.tooltip_text = "튜토리얼 창을 작게 접어 화면을 넓게 봅니다"
+	_style_btn(b_fold, Color(0.14, 0.22, 0.32), 6)
+	b_fold.pressed.connect(func(): ui_clicked.emit(); set_tutorial_collapsed(true))
+	head.add_child(b_fold)
+
+	# Progress bar across tutorial
+	_tut_prog = ProgressBar.new()
+	_tut_prog.min_value = 0.0; _tut_prog.max_value = 100.0; _tut_prog.value = 0.0
+	_tut_prog.show_percentage = false
+	_tut_prog.custom_minimum_size = Vector2(0, 6)
+	var pbg := StyleBoxFlat.new(); pbg.bg_color = Color(0.10, 0.16, 0.24); pbg.set_corner_radius_all(3)
+	var pfg := StyleBoxFlat.new(); pfg.bg_color = Color(0.24, 0.84, 0.96); pfg.set_corner_radius_all(3)
+	_tut_prog.add_theme_stylebox_override("background", pbg)
+	_tut_prog.add_theme_stylebox_override("fill", pfg)
+	vb.add_child(_tut_prog)
+
+	# Goal summary
+	_tut_summary = _label("", 13, Color(0.92, 0.97, 1.0))
+	_tut_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vb.add_child(_tut_summary)
+
+	# Numbered step-by-step instructions (auto-switched for PC vs Mobile)
+	var step_box := PanelContainer.new()
+	var ssb := StyleBoxFlat.new()
+	ssb.bg_color = Color(0.08, 0.14, 0.22, 0.92)
+	ssb.border_color = Color(0.35, 0.65, 0.88, 0.25)
+	ssb.set_border_width_all(1); ssb.set_corner_radius_all(8); ssb.set_content_margin_all(8)
+	step_box.add_theme_stylebox_override("panel", ssb)
+	_tut_text = _label("", 12, Color(0.88, 0.94, 1.0))
 	_tut_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_tut_text.custom_minimum_size = Vector2(480, 0)
-	vb.add_child(_tut_text)
+	step_box.add_child(_tut_text)
+	vb.add_child(step_box)
+
+	# Live checklist container
+	_tut_check_box = VBoxContainer.new()
+	_tut_check_box.add_theme_constant_override("separation", 4)
+	vb.add_child(_tut_check_box)
+
+	# Dynamic contextual hint/warning box (hidden when no warning)
+	_tut_hint_box = PanelContainer.new()
+	var hsb := StyleBoxFlat.new()
+	hsb.bg_color = Color(0.32, 0.20, 0.05, 0.92)
+	hsb.border_color = Color(1.0, 0.74, 0.20, 0.75)
+	hsb.set_border_width_all(1); hsb.set_corner_radius_all(8); hsb.set_content_margin_all(7)
+	_tut_hint_box.add_theme_stylebox_override("panel", hsb)
+	_tut_hint_lbl = _label("", 12, Color(1.0, 0.92, 0.68))
+	_tut_hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_tut_hint_box.add_child(_tut_hint_lbl)
+	_tut_hint_box.visible = false
+	vb.add_child(_tut_hint_box)
+
+	# Helpful tip line
+	_tut_tip_lbl = _label("", 11, Color(0.68, 0.84, 0.98))
+	_tut_tip_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vb.add_child(_tut_tip_lbl)
+
+	# 1-click helper action row (open tool / move camera to beacon)
+	var act_row := HBoxContainer.new()
+	act_row.add_theme_constant_override("separation", 6)
+	vb.add_child(act_row)
+	_tut_btn_action = Button.new()
+	_tut_btn_action.text = ""
+	_tut_btn_action.custom_minimum_size = Vector2(0, 32)
+	_tut_btn_action.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tut_btn_action.focus_mode = Control.FOCUS_NONE
+	_tut_btn_action.add_theme_font_size_override("font_size", 12)
+	_style_btn(_tut_btn_action, Color(0.08, 0.48, 0.72), 8)
+	_tut_btn_action.pressed.connect(func():
+		ui_clicked.emit()
+		if _tut_cur_action != "":
+			tutorial_action.emit(_tut_cur_action)
+	)
+	act_row.add_child(_tut_btn_action)
+
+	_tut_btn_focus = Button.new()
+	_tut_btn_focus.text = "◎ 위치 보기"
+	_tut_btn_focus.custom_minimum_size = Vector2(102, 32)
+	_tut_btn_focus.focus_mode = Control.FOCUS_NONE
+	_tut_btn_focus.add_theme_font_size_override("font_size", 12)
+	_tut_btn_focus.tooltip_text = "추천 건설 위치(노란 빛기둥)로 카메라를 이동합니다"
+	_style_btn(_tut_btn_focus, Color(0.32, 0.28, 0.10), 8)
+	_tut_btn_focus.pressed.connect(func(): ui_clicked.emit(); tutorial_focus.emit())
+	act_row.add_child(_tut_btn_focus)
+
+	# Footer navigation row
 	var hb := HBoxContainer.new()
-	hb.add_theme_constant_override("separation", 8)
-	hb.alignment = BoxContainer.ALIGNMENT_END
+	hb.add_theme_constant_override("separation", 6)
 	vb.add_child(hb)
-	var sk := Button.new(); sk.text = "다음 단계 ▶"; sk.custom_minimum_size = Vector2(110, 30); sk.focus_mode = Control.FOCUS_NONE
-	_style_btn(sk, BTN_BG)
-	sk.pressed.connect(func(): tutorial_skip.emit())
-	hb.add_child(sk)
-	var q := Button.new(); q.text = "튜토리얼 종료"; q.custom_minimum_size = Vector2(110, 30); q.focus_mode = Control.FOCUS_NONE
-	_style_btn(q, Color(0.42, 0.12, 0.14))
-	q.pressed.connect(func(): tutorial_quit.emit())
+	_tut_btn_prev = Button.new()
+	_tut_btn_prev.text = "◀ 이전"
+	_tut_btn_prev.custom_minimum_size = Vector2(74, 28)
+	_tut_btn_prev.focus_mode = Control.FOCUS_NONE
+	_tut_btn_prev.add_theme_font_size_override("font_size", 12)
+	_style_btn(_tut_btn_prev, BTN_BG, 6)
+	_tut_btn_prev.pressed.connect(func(): ui_clicked.emit(); tutorial_prev.emit())
+	hb.add_child(_tut_btn_prev)
+
+	var sp := Control.new(); sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hb.add_child(sp)
+
+	_tut_btn_next = Button.new()
+	_tut_btn_next.text = "건너뛰기 ▶"
+	_tut_btn_next.custom_minimum_size = Vector2(96, 28)
+	_tut_btn_next.focus_mode = Control.FOCUS_NONE
+	_tut_btn_next.add_theme_font_size_override("font_size", 12)
+	_style_btn(_tut_btn_next, Color(0.14, 0.34, 0.48), 6)
+	_tut_btn_next.pressed.connect(func(): ui_clicked.emit(); tutorial_skip.emit())
+	hb.add_child(_tut_btn_next)
+
+	var q := Button.new()
+	q.text = "종료"
+	q.custom_minimum_size = Vector2(58, 28)
+	q.focus_mode = Control.FOCUS_NONE
+	q.add_theme_font_size_override("font_size", 12)
+	_style_btn(q, Color(0.42, 0.14, 0.16), 6)
+	q.pressed.connect(func(): ui_clicked.emit(); tutorial_quit.emit())
 	hb.add_child(q)
 
-func show_tutorial_step(i: int, n: int, step: Dictionary) -> void:
+	# Collapsed compact mini pill (top-right, unobstructed workspace)
+	_tut_mini = _panel(Color(0.05, 0.11, 0.19, 0.95), 16, 6)
+	var msb := _tut_mini.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
+	msb.border_color = Color(1.0, 0.82, 0.28, 0.80)
+	msb.set_border_width_all(2)
+	_tut_mini.add_theme_stylebox_override("panel", msb)
+	_tut_mini.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_tut_mini.offset_left = -360; _tut_mini.offset_right = -14; _tut_mini.offset_top = 64
+	_tut_mini.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_tut_mini.visible = false
+	_root.add_child(_reg(_tut_mini))
+	var mhb := HBoxContainer.new()
+	mhb.add_theme_constant_override("separation", 8)
+	_tut_mini.add_child(mhb)
+	_tut_mini_lbl = _label("★ 튜토리얼", 12, Color(1.0, 0.92, 0.56))
+	mhb.add_child(_tut_mini_lbl)
+	var b_exp := Button.new()
+	b_exp.text = "▴ 펼치기"
+	b_exp.custom_minimum_size = Vector2(72, 26)
+	b_exp.focus_mode = Control.FOCUS_NONE
+	b_exp.add_theme_font_size_override("font_size", 11)
+	_style_btn(b_exp, Color(0.10, 0.44, 0.68), 10)
+	b_exp.pressed.connect(func(): ui_clicked.emit(); set_tutorial_collapsed(false))
+	mhb.add_child(b_exp)
+
+	# Non-blocking pulsing golden highlight ring + pointer badge over target HUD buttons
+	_tut_hl_ring = Panel.new()
+	_tut_hl_ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tut_hl_ring.z_index = 40
+	var rsb := StyleBoxFlat.new()
+	rsb.bg_color = Color(1.0, 0.86, 0.20, 0.14)
+	rsb.border_color = Color(1.0, 0.88, 0.22, 0.98)
+	rsb.set_border_width_all(3)
+	rsb.set_corner_radius_all(12)
+	_tut_hl_ring.add_theme_stylebox_override("panel", rsb)
+	_tut_hl_ring.visible = false
+	_root.add_child(_tut_hl_ring)
+
+	_tut_hl_tag = PanelContainer.new()
+	_tut_hl_tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tut_hl_tag.z_index = 41
+	var tagsb := StyleBoxFlat.new()
+	tagsb.bg_color = Color(1.0, 0.82, 0.16, 0.96)
+	tagsb.set_corner_radius_all(10)
+	tagsb.set_content_margin_all(4)
+	tagsb.content_margin_left = 8; tagsb.content_margin_right = 8
+	_tut_hl_tag.add_theme_stylebox_override("panel", tagsb)
+	_tut_hl_tag_lbl = _label("▼ 여기!", 11, Color(0.06, 0.08, 0.12))
+	_tut_hl_tag.add_child(_tut_hl_tag_lbl)
+	_tut_hl_tag.visible = false
+	_root.add_child(_tut_hl_tag)
+
+func show_tutorial_step(i: int, n: int, step: Dictionary, prog: Dictionary = {}) -> void:
+	_tut_step_idx = i
+	_tut_step_n = maxi(1, n)
+	_tut_step_title = str(step.get("title", ""))
+	_tut_badge.text = "%d / %d" % [i + 1, _tut_step_n]
+	_tut_title.text = _tut_step_title
+	_tut_summary.text = str(step.get("summary", ""))
+	_tut_prog.value = clampf(float(i) / float(maxi(1, _tut_step_n - 1)) * 100.0, 0.0, 100.0)
+	var lines: Array = step.get("steps_mobile", []) if _touch_ui else step.get("steps_pc", [])
+	if lines.is_empty():
+		_tut_text.text = str(step.get("text", ""))
+	else:
+		_tut_text.text = "\n".join(PackedStringArray(lines))
+	var tip_s := str(step.get("tip", ""))
+	_tut_tip_lbl.text = ("TIP · " + tip_s) if tip_s != "" else ""
+	_tut_tip_lbl.visible = tip_s != ""
+	_tut_cur_action = str(step.get("action_id", ""))
+	var act_lbl := str(step.get("action_label", ""))
+	_tut_btn_action.text = act_lbl
+	_tut_btn_action.visible = _tut_cur_action != "" and act_lbl != ""
+	_tut_btn_focus.visible = str(step.get("focus_kind", "")) != ""
+	_tut_btn_prev.disabled = (i <= 0)
+	_tut_btn_next.text = "완료 ✓" if (i >= _tut_step_n - 1) else "건너뛰기 ▶"
+	set_tutorial_highlight(str(step.get("highlight", "")))
+	_tut_collapsed = false
 	_tut_panel.visible = true
-	_tut_title.text = "튜토리얼 %d / %d — %s" % [i + 1, n, step["title"]]
-	_tut_text.text = step["text"]
+	_tut_mini.visible = false
+	_tut_mini_lbl.text = "★ %d/%d %s" % [i + 1, _tut_step_n, _tut_step_title]
+	if not prog.is_empty():
+		update_tutorial_progress(prog)
+
+func update_tutorial_progress(prog: Dictionary) -> void:
+	if _tut_check_box == null:
+		return
+	for ch in _tut_check_box.get_children():
+		ch.queue_free()
+	var items: Array = prog.get("checklist", [])
+	var mini_det := ""
+	for it in items:
+		var ok: bool = bool(it.get("ok", false))
+		var lbl_s: String = str(it.get("label", ""))
+		var det_s: String = str(it.get("detail", ""))
+		if mini_det == "" and det_s != "":
+			mini_det = det_s
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		var mark := _label("✓" if ok else "○", 13, Color(0.35, 0.96, 0.55) if ok else Color(1.0, 0.84, 0.30))
+		row.add_child(mark)
+		var l := _label(lbl_s, 12, Color(0.68, 0.96, 0.76) if ok else Color(0.92, 0.96, 1.0))
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(l)
+		var d := _label(det_s, 12, Color(0.35, 0.96, 0.55) if ok else Color(1.0, 0.86, 0.40))
+		row.add_child(d)
+		_tut_check_box.add_child(row)
+	var hint_s := str(prog.get("hint", ""))
+	_tut_hint_lbl.text = hint_s
+	_tut_hint_box.visible = hint_s != ""
+	var ratio := clampf(float(prog.get("ratio", 0.0)), 0.0, 1.0)
+	_tut_prog.value = clampf((float(_tut_step_idx) + ratio) / float(maxi(1, _tut_step_n - 1)) * 100.0, 0.0, 100.0)
+	_tut_mini_lbl.text = "★ %d/%d %s%s" % [_tut_step_idx + 1, _tut_step_n, _tut_step_title, (" (%s)" % mini_det) if mini_det != "" else ""]
+
+func set_tutorial_collapsed(collapsed: bool) -> void:
+	_tut_collapsed = collapsed
+	if _tut_panel != null and _tut_mini != null:
+		var active := _tut_panel.visible or _tut_mini.visible
+		if active:
+			_tut_panel.visible = not collapsed
+			_tut_mini.visible = collapsed
+
+func is_tutorial_collapsed() -> bool:
+	return _tut_collapsed
+
+func set_tutorial_highlight(key: String) -> void:
+	_tut_hl_key = key
+	if key == "" or not _tut_targets.has(key):
+		if _tut_hl_ring != null:
+			_tut_hl_ring.visible = false
+		if _tut_hl_tag != null:
+			_tut_hl_tag.visible = false
+
+func _update_tutorial_highlight() -> void:
+	if _tut_hl_ring == null or _tut_hl_tag == null:
+		return
+	var active := (_tut_panel != null and _tut_panel.visible) or (_tut_mini != null and _tut_mini.visible)
+	if not active or _tut_hl_key == "" or not _tut_targets.has(_tut_hl_key):
+		_tut_hl_ring.visible = false
+		_tut_hl_tag.visible = false
+		return
+	var tgt: Control = _tut_targets[_tut_hl_key]
+	if not is_instance_valid(tgt) or not tgt.is_visible_in_tree():
+		_tut_hl_ring.visible = false
+		_tut_hl_tag.visible = false
+		return
+	var rect := tgt.get_global_rect()
+	if rect.size.x < 4.0 or rect.size.y < 4.0:
+		_tut_hl_ring.visible = false
+		_tut_hl_tag.visible = false
+		return
+	var t := Time.get_ticks_msec() * 0.001
+	var pad := 4.0 + 3.0 * (0.5 + 0.5 * sin(t * 6.0))
+	_tut_hl_ring.visible = true
+	_tut_hl_ring.position = rect.position - Vector2(pad, pad)
+	_tut_hl_ring.size = rect.size + Vector2(pad * 2.0, pad * 2.0)
+	_tut_hl_ring.modulate.a = 0.78 + 0.22 * (0.5 + 0.5 * sin(t * 6.0))
+	var vp := _root.get_viewport_rect().size
+	var near_bottom := rect.position.y > vp.y * 0.5
+	_tut_hl_tag.visible = true
+	_tut_hl_tag_lbl.text = "▼ 여기!" if near_bottom else "▲ 여기!"
+	var tw := maxf(68.0, _tut_hl_tag.size.x)
+	var th := maxf(24.0, _tut_hl_tag.size.y)
+	var bob := sin(t * 6.0) * 3.5
+	var tx := clampf(rect.position.x + rect.size.x * 0.5 - tw * 0.5, 6.0, vp.x - tw - 6.0)
+	var ty := (rect.position.y - th - 10.0 + bob) if near_bottom else (rect.position.y + rect.size.y + 10.0 + bob)
+	_tut_hl_tag.position = Vector2(tx, ty)
 
 func hide_tutorial() -> void:
-	_tut_panel.visible = false
+	_tut_collapsed = false
+	if _tut_panel != null:
+		_tut_panel.visible = false
+	if _tut_mini != null:
+		_tut_mini.visible = false
+	set_tutorial_highlight("")
 
 func close_panels() -> bool:
 	var any := false

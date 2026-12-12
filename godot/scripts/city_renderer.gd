@@ -256,6 +256,7 @@ func _process(delta: float) -> void:
 		if _event_beam != null:
 			_event_beam.scale = Vector3(0.92 + 0.10 * sin(t * 2.3), 1.0, 0.92 + 0.10 * sin(t * 2.3))
 	_animate_power_flow(t)
+	_animate_tutorial_beacon(t)
 
 func set_night_factor(night_val: float) -> void:
 	B.set_night_factor(night_val)
@@ -1276,6 +1277,92 @@ func _animate_power_flow(t: float) -> void:
 		for mi in _power_warn_nodes:
 			if is_instance_valid(mi):
 				(mi as MeshInstance3D).scale = Vector3(sc, sc, sc)
+
+var _tut_beacon: Node3D
+var _tut_ring: MeshInstance3D
+var _tut_arrow: MeshInstance3D
+
+# Glowing 3D beacon (pulsing ground ring + vertical light beam + bobbing golden arrow) guiding the tutorial player
+func show_tutorial_beacon(pos: Vector3, col: Color = Color(1.0, 0.86, 0.22)) -> void:
+	if pos == Vector3.INF or not is_finite(pos.x) or not is_finite(pos.z):
+		clear_tutorial_beacon()
+		return
+	if _tut_beacon == null or not is_instance_valid(_tut_beacon):
+		_tut_beacon = Node3D.new()
+		_tut_beacon.name = "TutorialBeacon"
+		add_child(_tut_beacon)
+
+		# Pulsing outer ground ring
+		var rmesh := TorusMesh.new()
+		rmesh.inner_radius = 12.0
+		rmesh.outer_radius = 16.0
+		rmesh.rings = 24
+		rmesh.ring_segments = 10
+		var rmat := StandardMaterial3D.new()
+		rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		rmat.albedo_color = Color(col.r, col.g, col.b, 0.92)
+		rmat.render_priority = 6
+		_tut_ring = MeshInstance3D.new()
+		_tut_ring.mesh = rmesh
+		_tut_ring.material_override = rmat
+		_tut_ring.position = Vector3(0.0, 1.4, 0.0)
+		_tut_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tut_beacon.add_child(_tut_ring)
+
+		# Soft translucent rising light pillar
+		var bmesh := CylinderMesh.new()
+		bmesh.top_radius = 2.6
+		bmesh.bottom_radius = 6.5
+		bmesh.height = 95.0
+		bmesh.radial_segments = 16
+		var bmat := StandardMaterial3D.new()
+		bmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		bmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		bmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		bmat.albedo_color = Color(col.r, col.g, col.b, 0.22)
+		bmat.render_priority = 5
+		var beam := MeshInstance3D.new()
+		beam.mesh = bmesh
+		beam.material_override = bmat
+		beam.position = Vector3(0.0, 48.0, 0.0)
+		beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tut_beacon.add_child(beam)
+
+		# Bobbing inverted golden pointer cone above the target spot
+		var amesh := CylinderMesh.new()
+		amesh.top_radius = 7.5
+		amesh.bottom_radius = 0.0
+		amesh.height = 16.0
+		amesh.radial_segments = 4
+		var amat := StandardMaterial3D.new()
+		amat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		amat.albedo_color = Color(1.0, 0.92, 0.28)
+		amat.render_priority = 7
+		_tut_arrow = MeshInstance3D.new()
+		_tut_arrow.mesh = amesh
+		_tut_arrow.material_override = amat
+		_tut_arrow.position = Vector3(0.0, 26.0, 0.0)
+		_tut_arrow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tut_beacon.add_child(_tut_arrow)
+
+	var gy := TerrainField.sample_height(pos.x, pos.z)
+	_tut_beacon.position = Vector3(pos.x, gy, pos.z)
+	_tut_beacon.visible = true
+
+func clear_tutorial_beacon() -> void:
+	if _tut_beacon != null and is_instance_valid(_tut_beacon):
+		_tut_beacon.visible = false
+
+func _animate_tutorial_beacon(t: float) -> void:
+	if _tut_beacon == null or not is_instance_valid(_tut_beacon) or not _tut_beacon.visible:
+		return
+	if _tut_ring != null and is_instance_valid(_tut_ring):
+		var sc := 0.90 + 0.22 * (0.5 + 0.5 * sin(t * 4.2))
+		_tut_ring.scale = Vector3(sc, 1.0, sc)
+	if _tut_arrow != null and is_instance_valid(_tut_arrow):
+		_tut_arrow.position.y = 26.0 + sin(t * 4.0) * 5.0
+		_tut_arrow.rotation.y = t * 1.8
 
 # Everything the building mesh depends on. Updates that only change problems, occupancy or prices keep the mesh.
 static func _vis_sig(b: Dictionary) -> String:

@@ -314,8 +314,11 @@ func _ready() -> void:
 	hud.map_mode_toggled.connect(func(): _set_map_mode(not _map_mode))
 	hud.scenario_requested.connect(_start_scenario)
 	hud.tutorial_requested.connect(_start_tutorial)
+	hud.tutorial_prev.connect(func(): if tutorial != null: _prev_tutorial())
 	hud.tutorial_skip.connect(func(): if tutorial != null: _advance_tutorial())
-	hud.tutorial_quit.connect(func(): tutorial = null; hud.hide_tutorial())
+	hud.tutorial_quit.connect(func(): tutorial = null; hud.hide_tutorial(); renderer.clear_tutorial_beacon())
+	hud.tutorial_action.connect(_on_tutorial_action)
+	hud.tutorial_focus.connect(_on_tutorial_focus)
 	sim.scenario_finished.connect(func(won, text): hud.show_scenario_result(won, text))
 	sim.zones_changed.connect(func(): if _map_mode: renderer.refresh_tiles(sim))
 	sim.zones_changed.connect(func(): _zones_dirty = true)   # refreshed once per frame in _process
@@ -521,6 +524,7 @@ func _start_scenario(id: String) -> void:
 	hud.show_inspector({})
 	tutorial = null
 	hud.hide_tutorial()
+	renderer.clear_tutorial_beacon()
 	sim.start_scenario(id)
 	if CitySimulation.scenario_def(id)["base"] == "new":
 		cam.target = Vector3(TerrainField.WORLD_CENTER - 175.0, 24.0, TerrainField.WORLD_CENTER + 200.0)
@@ -538,16 +542,81 @@ func _start_tutorial() -> void:
 	sim.state["treasury"] = 90000
 	tutorial = Tutorial.new()
 	tutorial.start(self)
-	hud.show_tutorial_step(0, tutorial.steps.size(), tutorial.current())
+	_sync_tutorial_ui(true)
+
+func _sync_tutorial_ui(auto_pan: bool = false) -> void:
+	if tutorial == null:
+		hud.hide_tutorial()
+		renderer.clear_tutorial_beacon()
+		return
+	var step := tutorial.current()
+	var prog := tutorial.progress(self)
+	hud.show_tutorial_step(tutorial.idx, tutorial.steps.size(), step, prog)
+	var fp := tutorial.focus_world_pos(self)
+	if fp != Vector3.INF:
+		renderer.show_tutorial_beacon(fp)
+		if auto_pan:
+			var dist := 260.0 if str(step.get("focus_kind", "")) == "river_spot" else 230.0
+			cam.focus_on(fp, dist)
+	else:
+		renderer.clear_tutorial_beacon()
 
 func _advance_tutorial() -> void:
+	if tutorial == null:
+		return
 	tutorial.advance(self)
 	if tutorial.finished():
 		tutorial = null
 		hud.hide_tutorial()
-		hud.toast("튜토리얼을 마쳤습니다. 즐거운 도시 건설 되세요!")
+		renderer.clear_tutorial_beacon()
+		hud.toast("🎉 튜토리얼을 모두 마쳤습니다! 즐거운 도시 건설 되세요!")
 	else:
-		hud.show_tutorial_step(tutorial.idx, tutorial.steps.size(), tutorial.current())
+		var fk := str(tutorial.current().get("focus_kind", ""))
+		_sync_tutorial_ui(fk == "river_spot")
+
+func _prev_tutorial() -> void:
+	if tutorial == null:
+		return
+	tutorial.prev(self)
+	_sync_tutorial_ui(false)
+
+func _on_tutorial_focus() -> void:
+	if tutorial == null:
+		return
+	var fp := tutorial.focus_world_pos(self)
+	if fp != Vector3.INF:
+		renderer.show_tutorial_beacon(fp)
+		cam.focus_on(fp, 230.0)
+
+func _on_tutorial_action(action_id: String) -> void:
+	match action_id:
+		"open_roads":
+			hud.select_tool_item("roads", "two_lane")
+		"open_zoning_res":
+			hud.select_tool_item("zoning", "zone_%d" % ZoneGrid.Zone.RES_LOW)
+		"open_zoning_com":
+			var cc := 0
+			for c in sim.zones.cells.values():
+				if [ZoneGrid.Zone.COM_LOW, ZoneGrid.Zone.COM_HIGH, ZoneGrid.Zone.MIXED].has(c["zone"]):
+					cc += 1
+			var zkey := "zone_%d" % (ZoneGrid.Zone.IND if cc >= 6 else ZoneGrid.Zone.COM_LOW)
+			hud.select_tool_item("zoning", zkey)
+		"open_power_wind":
+			var has_gen := float(sim.state["power_prod"]) > 0.0
+			hud.select_tool_item("power", "uline_power" if has_gen else "wind")
+		"open_water_pump":
+			var has_w := float(sim.state["water_prod"]) > 0.0
+			hud.select_tool_item("water", "uline_water" if has_w else "water")
+			if not has_w:
+				_on_tutorial_focus()
+		"speed_fast":
+			_set_speed(2.5)
+		"open_infoview":
+			hud.open_panel_by_key("infoview")
+		"open_econ":
+			hud.open_panel_by_key("econ")
+		"open_policy":
+			hud.open_panel_by_key("policy")
 
 func _start_new_city() -> void:
 	if TerrainField.map_id != "default":
@@ -556,6 +625,7 @@ func _start_new_city() -> void:
 	_cancel_draw()
 	hud.reset_tools()
 	hud.show_inspector({})
+	renderer.clear_tutorial_beacon()
 	sim.new_city()
 	cam.target = Vector3(TerrainField.WORLD_CENTER - 175.0, 24.0, TerrainField.WORLD_CENTER + 200.0)
 	cam.distance = 340.0
@@ -1125,7 +1195,12 @@ func _process(delta: float) -> void:
 		_tut_t += delta
 		if _tut_t > 0.3:
 			_tut_t = 0.0
-			if tutorial.check(self):
+			var tprog := tutorial.progress(self)
+			hud.update_tutorial_progress(tprog)
+			if bool(tprog.get("done", false)):
+				var done_title := str(tutorial.current().get("title", ""))
+				var done_num := tutorial.idx + 1
+				hud.toast("✓ %d단계 완료: %s!" % [done_num, done_title])
 				_advance_tutorial()
 	_pending_tile_t -= delta
 	if _speed_mult > 0.0:
@@ -4087,6 +4162,15 @@ func _parse_cli_screenshot_args() -> void:
 				renderer.refresh_utility(sim)
 				cam.target = Vector3(cx_p + 40.0, TerrainField.sample_height(cx_p + 40.0, cz_p + 110.0) + 12.0, cz_p + 110.0)
 				cam.yaw_deg = 24.0; cam.pitch_deg = 36.0; cam.distance = 290.0
+			"--preset=v127_tutorial_desktop":
+				_start_tutorial()
+				_advance_tutorial()   # Step 2: roads (shows 3D golden beacon + pulsing dock highlight + checklist)
+				cam.yaw_deg = 28.0; cam.pitch_deg = 38.0; cam.distance = 250.0
+			"--preset=v127_tutorial_mobile":
+				_start_tutorial()
+				for _si in range(4):
+					_advance_tutorial()   # Step 5: power (shows mobile instructions, grid check & 3D beacon)
+				cam.yaw_deg = 32.0; cam.pitch_deg = 38.0; cam.distance = 250.0
 	if cam.is_processing():
 		cam.snap_immediately()
 

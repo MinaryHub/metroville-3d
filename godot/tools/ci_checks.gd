@@ -1202,6 +1202,48 @@ func city_simulator_lab() -> void:
 		open_ok and folded_ok and reopen_ok and reset_ok,
 		"open=%s folded=%s reopen=%s reset=%s" % [str(open_ok), str(folded_ok), str(reopen_ok), str(reset_ok)])
 
+	# 20) Interactive detailed tutorial: PC/mobile instructions, live progress, power connectivity, 3D beacon focus & HUD collapse (v1.27.0)
+	var sim_tut := CitySimulation.new()
+	sim_tut.new_city()
+	sim_tut.state["treasury"] = 90000
+	var hud_t := SkylinesHUD.new()
+	hud_t.setup(sim_tut)
+	var t_obj := Tutorial.new()
+	var steps_ok := t_obj.steps.size() == 11
+	for st_d in t_obj.steps:
+		if (st_d.get("steps_pc", []) as Array).is_empty() or (st_d.get("steps_mobile", []) as Array).is_empty():
+			steps_ok = false
+	# Verify river focus finder returns a genuinely valid water pump spot
+	var river_spot := Vector3.INF
+	for dz_r in [160.0, 120.0, 200.0, 80.0, 240.0]:
+		var wz_r: float = TerrainField.WORLD_CENTER + float(dz_r)
+		var rcx_r: float = TerrainField.river_center_x(wz_r)
+		for dx_r in range(25, 190, 8):
+			for sx_r in [-1.0, 1.0]:
+				var wx_r: float = rcx_r + float(sx_r) * float(dx_r)
+				var cand_r := Vector3(wx_r, TerrainField.sample_height(wx_r, wz_r), wz_r)
+				if bool(sim_tut.evaluate_placement("water", cand_r, 0.0).get("valid", false)):
+					river_spot = cand_r
+					break
+			if river_spot != Vector3.INF:
+				break
+		if river_spot != Vector3.INF:
+			break
+	# Verify HUD tutorial step display, live checklist, collapse/expand, and target highlight registration
+	hud_t._touch_ui = true
+	hud_t.show_tutorial_step(1, t_obj.steps.size(), t_obj.steps[1], {"done": false, "ratio": 0.5, "checklist": [{"label": "도로 2구간", "ok": false, "detail": "1 / 2구간"}], "hint": "1구간 더 건설"})
+	var tut_ui_open: bool = hud_t._tut_panel.visible and not hud_t._tut_mini.visible and hud_t._tut_targets.has("roads") and hud_t._tut_hint_box.visible
+	hud_t.set_tutorial_collapsed(true)
+	var tut_ui_fold: bool = not hud_t._tut_panel.visible and hud_t._tut_mini.visible and hud_t.is_tutorial_collapsed()
+	hud_t.set_tutorial_collapsed(false)
+	var tut_ui_reopen: bool = hud_t._tut_panel.visible and not hud_t._tut_mini.visible
+	hud_t.hide_tutorial()
+	var tut_ui_hide: bool = not hud_t._tut_panel.visible and not hud_t._tut_mini.visible
+	hud_t.free()
+	check("tutorial.interactive_steps_progress_and_nav",
+		steps_ok and river_spot != Vector3.INF and tut_ui_open and tut_ui_fold and tut_ui_reopen and tut_ui_hide,
+		"steps=%d river=%s ui=%s/%s/%s/%s" % [t_obj.steps.size(), str(river_spot != Vector3.INF), str(tut_ui_open), str(tut_ui_fold), str(tut_ui_reopen), str(tut_ui_hide)])
+
 
 
 

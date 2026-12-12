@@ -222,12 +222,18 @@ var _news_icon: Panel
 var _news_pos := Vector3.ZERO
 var _news_bid := -1
 
+var _dock: PanelContainer
 var _tray: PanelContainer
 var _tray_items: HBoxContainer
 var _tray_opts: HBoxContainer
 var _tray_title: Label
+var _tray_pill_cc: CenterContainer
+var _tray_pill: PanelContainer
+var _tray_pill_lbl: Label
+var _tray_collapsed: bool = false
 var _active_cat: String = ""
 var _active_item: String = ""
+var _active_item_label: String = ""
 var _item_buttons: Dictionary = {}
 var _opt_buttons: Dictionary = {}
 var _curved: bool = false
@@ -875,6 +881,7 @@ func _build_top_right() -> void:
 
 func _build_dock() -> void:
 	var dock := _panel(Color(0.06, 0.09, 0.14, 0.95), 14, 8)
+	_dock = dock
 	dock.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	dock.offset_left = 10; dock.offset_right = -10; dock.offset_top = -92; dock.offset_bottom = -10
 	dock.grow_vertical = Control.GROW_DIRECTION_BEGIN   # taller content (fonts, DPI) pushes it up, not off-screen
@@ -1033,9 +1040,81 @@ func _build_tray() -> void:
 	_tray_opts = HBoxContainer.new()
 	_tray_opts.add_theme_constant_override("separation", 4)
 	head.add_child(_tray_opts)
+	var b_hide := Button.new()
+	b_hide.text = "▾ 접기"
+	b_hide.custom_minimum_size = Vector2(66, 28)
+	b_hide.focus_mode = Control.FOCUS_NONE
+	b_hide.add_theme_font_size_override("font_size", 12)
+	b_hide.tooltip_text = "하단 메뉴를 접어 화면을 넓게 봅니다"
+	_style_btn(b_hide, Color(0.16, 0.24, 0.34), 6)
+	b_hide.pressed.connect(func(): ui_clicked.emit(); set_tray_collapsed(true))
+	head.add_child(b_hide)
 	_tray_items = HBoxContainer.new()
 	_tray_items.add_theme_constant_override("separation", 6)
 	vb.add_child(_tray_items)
+
+	# Compact bottom pill shown when the tool menu is collapsed (on mobile, also folds away the big dock)
+	_tray_pill_cc = CenterContainer.new()
+	_tray_pill_cc.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	_tray_pill_cc.offset_top = -52; _tray_pill_cc.offset_bottom = -10
+	_tray_pill_cc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_root.add_child(_tray_pill_cc)
+	_tray_pill = _panel(Color(0.06, 0.10, 0.16, 0.94), 18, 6)
+	_tray_pill.visible = false
+	_tray_pill_cc.add_child(_reg(_tray_pill))
+	var phb := HBoxContainer.new()
+	phb.add_theme_constant_override("separation", 8)
+	_tray_pill.add_child(phb)
+	_tray_pill_lbl = _label("", 13, Color(0.86, 0.95, 1.0))
+	phb.add_child(_tray_pill_lbl)
+	var b_open := Button.new()
+	b_open.text = "▴ 메뉴 열기"
+	b_open.custom_minimum_size = Vector2(92, 28)
+	b_open.focus_mode = Control.FOCUS_NONE
+	b_open.add_theme_font_size_override("font_size", 12)
+	_style_btn(b_open, ACCENT, 12)
+	b_open.pressed.connect(func(): ui_clicked.emit(); set_tray_collapsed(false))
+	phb.add_child(b_open)
+	var b_done := Button.new()
+	b_done.text = "✕"
+	b_done.custom_minimum_size = Vector2(30, 28)
+	b_done.focus_mode = Control.FOCUS_NONE
+	b_done.tooltip_text = "도구 닫기"
+	_style_btn(b_done, Color(0.45, 0.18, 0.20), 12)
+	b_done.pressed.connect(func(): ui_clicked.emit(); cancel_requested.emit())
+	phb.add_child(b_done)
+
+func is_tray_collapsed() -> bool:
+	return _tray_collapsed
+
+func set_tray_collapsed(collapsed: bool) -> void:
+	if _active_cat == "" or _active_cat == "bulldoze":
+		_tray_collapsed = false
+		if _tray != null:
+			_tray.visible = false
+		if _dock != null:
+			_dock.visible = true
+		if _tray_pill != null:
+			_tray_pill.visible = false
+		return
+	_tray_collapsed = collapsed
+	if _tray != null:
+		_tray.visible = not collapsed
+	if _dock != null:
+		_dock.visible = (not collapsed) or (not _touch_ui)
+	if _tray_pill != null:
+		if _tray_pill_cc != null:
+			if _touch_ui:
+				_tray_pill_cc.offset_top = -52; _tray_pill_cc.offset_bottom = -10
+			else:
+				_tray_pill_cc.offset_top = -142; _tray_pill_cc.offset_bottom = -100
+		_tray_pill.visible = collapsed
+		if _tray_pill_lbl != null:
+			_tray_pill_lbl.text = "  %s" % (_active_item_label if _active_item_label != "" else _active_cat)
+
+func auto_collapse_for_touch_work() -> void:
+	if _touch_ui and not _tray_collapsed and _active_cat != "" and _active_cat != "bulldoze":
+		set_tray_collapsed(true)
 
 func _item_card(key: String, icon: String, name_s: String, cost_s: String, tip: String, icon_col: Color = Color(0.92, 0.96, 1.0)) -> Button:
 	var b := Button.new()
@@ -1064,6 +1143,11 @@ func _item_card(key: String, icon: String, name_s: String, cost_s: String, tip: 
 	vb.add_child(c)
 	b.set_meta("cost_lbl", c)
 	b.set_meta("cost_text", cost_s)
+	b.set_meta("label", name_s)
+	b.pressed.connect(func():
+		if _touch_ui:
+			call_deferred("set_tray_collapsed", true)
+	)
 	_item_buttons[key] = b
 	return b
 
@@ -1075,6 +1159,11 @@ func _opt_button(key: String, icon: String, tip: String, active: bool) -> Button
 
 func _select_category(cat: String) -> void:
 	_active_cat = cat
+	_tray_collapsed = false
+	if _dock != null:
+		_dock.visible = true
+	if _tray_pill != null:
+		_tray_pill.visible = false
 	for k in _cat_buttons.keys():
 		_style_btn(_cat_buttons[k], ACCENT if k == cat else BTN_BG, 10)
 	_style_btn(_btn_bulldoze, Color(0.85, 0.22, 0.20) if cat == "bulldoze" else Color(0.42, 0.12, 0.14), 10)
@@ -1389,6 +1478,12 @@ func _add_line_card(kind: String) -> void:
 
 func _pick_item(key: String) -> void:
 	_active_item = key
+	if _item_buttons.has(key) and (_item_buttons[key] as Button).has_meta("label"):
+		_active_item_label = str((_item_buttons[key] as Button).get_meta("label"))
+	else:
+		_active_item_label = key
+	if _tray_pill_lbl != null:
+		_tray_pill_lbl.text = "  %s" % _active_item_label
 	for k in _item_buttons.keys():
 		var b: Button = _item_buttons[k]
 		_style_btn(b, Color(0.08, 0.38, 0.58) if k == key else Color(0.12, 0.17, 0.25), 10)

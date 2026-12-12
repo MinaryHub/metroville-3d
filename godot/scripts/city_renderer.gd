@@ -255,6 +255,7 @@ func _process(delta: float) -> void:
 			_event_ring.scale = Vector3(pulse, 1.0, pulse)
 		if _event_beam != null:
 			_event_beam.scale = Vector3(0.92 + 0.10 * sin(t * 2.3), 1.0, 0.92 + 0.10 * sin(t * 2.3))
+	_animate_power_flow(t)
 
 func set_night_factor(night_val: float) -> void:
 	B.set_night_factor(night_val)
@@ -1008,15 +1009,23 @@ func refresh_districts(sim: CitySimulation) -> void:
 # ---------------------------------------------------------------------------
 var _util_root: Node3D
 var _util_ver: int = -1
+var _util_status_root: Node3D
+var _util_status_sig: String = ""
+var _power_pulse_mm: MultiMesh = null
+var _power_pulse_spans: Array = []   # [[a: Vector3, b: Vector3, n_orbs: int]]
+var _power_warn_nodes: Array = []    # Array[MeshInstance3D]
 
 func refresh_utility(sim: CitySimulation) -> void:
 	if _util_root == null:
 		_util_root = Node3D.new()
 		_util_root.name = "UtilityLines"
 		add_child(_util_root)
-	if sim.util.lines_version == _util_ver:
-		return
-	_util_ver = sim.util.lines_version
+	if sim.util.lines_version != _util_ver:
+		_util_ver = sim.util.lines_version
+		_rebuild_utility_meshes(sim)
+	refresh_utility_status(sim)
+
+func _rebuild_utility_meshes(sim: CitySimulation) -> void:
 	_clear_children(_util_root)
 	_bucket_buildings(sim)
 	_util_paths.clear()
@@ -1125,6 +1134,148 @@ func refresh_utility(sim: CitySimulation) -> void:
 		_commit_st(_util_root, wst, B.mat_granite_dark, "Wires")
 	_commit_st(_util_root, saddle_st, B.mat_concrete, "PipeSaddles")
 	_commit_st(_util_root, pipe_st, B.mat_bridge_steel, "Pipes")
+
+# Intuitive visual feedback on power lines:
+# - Live/energized (송전 중): electric cyan-gold glowing flow line + gliding energy pulses + cyan endpoint caps
+# - Partial (한쪽 끝 미연결): amber line + pulsing red warning sphere at the dangling endpoint
+# - Dead (미통전 / 발전소 미연결): bright red overhead warning line + pulsing red beacons
+func refresh_utility_status(sim: CitySimulation) -> void:
+	if _util_status_root == null:
+		_util_status_root = Node3D.new()
+		_util_status_root.name = "UtilityStatusFX"
+		add_child(_util_status_root)
+	sim.util.update(sim)
+	var boost_key := "|P" if _info_mode == "power" else "|N"
+	var want_sig := sim.util.status_sig + boost_key
+	if want_sig == _util_status_sig:
+		return
+	_util_status_sig = want_sig
+	_clear_children(_util_status_root)
+	_power_pulse_mm = null
+	_power_pulse_spans.clear()
+	_power_warn_nodes.clear()
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var added_ribbon := 0
+	var total_orbs := 0
+	var is_pow_view := _info_mode == "power"
+	var ribbon_hw := 0.85 if is_pow_view else 0.42
+	for l in sim.util.lines:
+		if str(l["kind"]) != "power":
+			continue
+		var lid: int = int(l["id"])
+		var pst := sim.util.line_power_status(sim, lid)
+		var state_s: String = str(pst.get("status", "dead"))
+		var a: Vector3 = l["a"]
+		var b: Vector3 = l["b"]
+		var a_top := Vector3(a.x, TerrainField.sample_height(a.x, a.z) + 27.5, a.z)
+		var b_top := Vector3(b.x, TerrainField.sample_height(b.x, b.z) + 27.5, b.z)
+		var span_len := Vector2(a.x - b.x, a.z - b.z).length()
+		var col := Color(0.04, 0.72, 1.0, 0.96) if is_pow_view else Color(0.22, 0.94, 1.0, 0.68)
+		if state_s == "partial":
+			col = Color(1.0, 0.68, 0.10, 0.96 if is_pow_view else 0.78)
+		elif state_s == "dead":
+			col = Color(1.0, 0.20, 0.16, 0.96 if is_pow_view else 0.80)
+		# Overhead glowing status ribbon following terrain profile at conductor height
+		var segs_n := clampi(int(ceil(span_len / 40.0)), 2, 24)
+		var prev_p := a_top
+		st.set_color(col)
+		for k in range(1, segs_n + 1):
+			var u := float(k) / float(segs_n)
+			var xz := Vector2(a.x, a.z).lerp(Vector2(b.x, b.z), u)
+			var sag := -2.2 * sin(u * PI)
+			var cur_p := Vector3(xz.x, TerrainField.sample_height(xz.x, xz.y) + 27.5 + sag, xz.y)
+			var d := Vector3(cur_p.x - prev_p.x, 0.0, cur_p.z - prev_p.z)
+			var dl := d.length()
+			if dl > 0.2:
+				var r := Vector3(-d.z / dl, 0.0, d.x / dl) * ribbon_hw
+				st.add_vertex(prev_p - r); st.add_vertex(cur_p - r); st.add_vertex(prev_p + r)
+				st.add_vertex(prev_p + r); st.add_vertex(cur_p - r); st.add_vertex(cur_p + r)
+				added_ribbon += 1
+			prev_p = cur_p
+		# Endpoint status beacons (clearly shows which end is energized vs disconnected)
+		for end_i in range(2):
+			var ep := a_top if end_i == 0 else b_top
+			var linked: bool = bool(pst.get("a_linked", false)) if end_i == 0 else bool(pst.get("b_linked", false))
+			var live_cap := Color(0.04, 0.74, 1.0, 0.98) if is_pow_view else Color(0.25, 0.98, 1.0, 0.95)
+			var b_col := live_cap if (state_s == "live" and linked) else (Color(1.0, 0.74, 0.12, 0.96) if (state_s == "partial" and linked) else Color(1.0, 0.20, 0.16, 0.98))
+			var sph := SphereMesh.new()
+			sph.radius = (2.6 if is_pow_view else 1.8) if (not linked or state_s == "dead") else (1.8 if is_pow_view else 1.2)
+			sph.height = sph.radius * 2.0
+			var mi := MeshInstance3D.new()
+			mi.mesh = sph
+			var mat := StandardMaterial3D.new()
+			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			mat.albedo_color = b_col
+			mat.render_priority = 5
+			mi.material_override = mat
+			mi.position = ep + Vector3(0.0, 1.4, 0.0)
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_util_status_root.add_child(mi)
+			if state_s == "dead" or not linked:
+				_power_warn_nodes.append(mi)
+		# Animated electricity pulse orbs along live lines
+		if state_s == "live":
+			var n_orbs := clampi(int(ceil(span_len / 95.0)), 2, 12)
+			_power_pulse_spans.append([a, b, n_orbs])
+			total_orbs += n_orbs
+	if added_ribbon > 0:
+		var rmat := StandardMaterial3D.new()
+		rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		rmat.vertex_color_use_as_albedo = true
+		rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		rmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		rmat.render_priority = 4
+		var rmi := MeshInstance3D.new()
+		rmi.name = "PowerStatusRibbons"
+		rmi.mesh = st.commit()
+		rmi.material_override = rmat
+		rmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_util_status_root.add_child(rmi)
+	if total_orbs > 0:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		var om := SphereMesh.new()
+		om.radius = 1.8 if is_pow_view else 1.15
+		om.height = om.radius * 2.0
+		om.radial_segments = 10
+		om.rings = 6
+		mm.mesh = om
+		mm.instance_count = total_orbs
+		var omat := StandardMaterial3D.new()
+		omat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		omat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		omat.albedo_color = Color(1.0, 0.82, 0.04, 0.98) if is_pow_view else Color(1.0, 0.96, 0.42, 0.96)
+		omat.render_priority = 6
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "PowerFlowPulses"
+		mmi.multimesh = mm
+		mmi.material_override = omat
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_util_status_root.add_child(mmi)
+		_power_pulse_mm = mm
+		_animate_power_flow(Time.get_ticks_msec() * 0.001)
+
+func _animate_power_flow(t: float) -> void:
+	if _power_pulse_mm != null and not _power_pulse_spans.is_empty():
+		var idx := 0
+		for sp in _power_pulse_spans:
+			var a: Vector3 = sp[0]
+			var b: Vector3 = sp[1]
+			var n: int = int(sp[2])
+			for k in range(n):
+				var u := fmod(t * 0.32 + float(k) / float(n), 1.0)
+				var xz := Vector2(a.x, a.z).lerp(Vector2(b.x, b.z), u)
+				var sag := -2.2 * sin(u * PI)
+				var p := Vector3(xz.x, TerrainField.sample_height(xz.x, xz.y) + 27.8 + sag, xz.y)
+				_power_pulse_mm.set_instance_transform(idx, Transform3D(Basis.IDENTITY, p))
+				idx += 1
+	if not _power_warn_nodes.is_empty():
+		var sc := 0.82 + 0.34 * (0.5 + 0.5 * sin(t * 5.2))
+		for mi in _power_warn_nodes:
+			if is_instance_valid(mi):
+				(mi as MeshInstance3D).scale = Vector3(sc, sc, sc)
 
 # Everything the building mesh depends on. Updates that only change problems, occupancy or prices keep the mesh.
 static func _vis_sig(b: Dictionary) -> String:
@@ -1731,6 +1882,7 @@ func set_infoview(mode: String, sim: CitySimulation) -> void:
 		_apply_building_overlay(b)
 	set_traffic_overlay(mode == "traffic", sim)
 	set_transit_overlay(mode == "transit" or map_mode)
+	refresh_utility_status(sim)
 	set_zones_visible(mode == "zoning" or _zones_visible and mode == "none" and zone_mmi.visible, sim)
 	if terrain_mat != null:
 		if mode == "none":
@@ -1883,6 +2035,7 @@ func update_event_beacon(sim: CitySimulation) -> void:
 
 func refresh_icons(sim: CitySimulation) -> void:
 	update_event_beacon(sim)
+	refresh_utility_status(sim)
 	var big := sim.buildings.size() > 800
 	var focus := Vector2(stream_focus.x, stream_focus.z)
 	var r2 := 1500.0 * 1500.0

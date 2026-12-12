@@ -85,6 +85,8 @@ var _route_mode: String = ""      # "" | "road" | "building" | "vehicle" | "citi
 var _route_id: int = -1
 var _route_refresh_t: float = 0.0
 var _relocate_bid: int = -1
+var _auto_power_view: bool = false
+var _prev_info_mode: String = "none"
 
 # Stage 4: terraforming, tree planting & waterfront quays
 var _tf_active: bool = false
@@ -756,6 +758,17 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 	var show_grid := _tool == "zone" or _tool == "road" or _tool == "prefab" or renderer.get_info_mode() == "zoning"
 	renderer.set_zones_visible(show_grid, sim)
 	renderer.set_district_overlay(_tool == "district", sim)
+	if _tool == "uline" and _sub == "power":
+		if renderer.get_info_mode() != "power":
+			_prev_info_mode = renderer.get_info_mode()
+			_auto_power_view = true
+			_set_infoview("power")
+			hud.set_active_infoview("power")
+		renderer.refresh_utility_status(sim)
+	elif _auto_power_view:
+		_auto_power_view = false
+		_set_infoview(_prev_info_mode)
+		hud.set_active_infoview(_prev_info_mode)
 	_sync_touch_context()
 
 func _is_touch_placement() -> bool:
@@ -1322,19 +1335,43 @@ func _update_hover() -> void:
 				_paint_zone_stroke(_hover_world)
 		"uline":
 			var kname: String = UtilityNet.KINDS[_sub]["name"]
-			var col := Color(0.98, 0.82, 0.25, 0.9) if _sub == "power" else Color(0.35, 0.75, 1.0, 0.9)
-			renderer.show_brush(_hover_world, UtilityNet.END_SNAP * 0.5, col)
-			var tgt := sim.util.endpoint_target(sim, _hover_world, _sub)
-			var tname: String = {"road": "도로", "building": "시설", "line": "다른 선 끝", "": "연결 대상 없음"}[tgt]
-			if _uline_a == Vector3.INF:
-				renderer.update_road_preview([])
-				hud.show_tooltip("%s 시작점 클릭 — %s" % [kname, tname], _mouse_pos)
+			if _sub == "power":
+				var p_cur := sim.util.point_power_status(sim, _hover_world)
+				var col := Color(0.24, 0.96, 1.0, 0.95) if bool(p_cur["energized"]) else (Color(1.0, 0.78, 0.22, 0.92) if str(p_cur["target"]) != "" else Color(1.0, 0.30, 0.25, 0.88))
+				renderer.show_brush(_hover_world, UtilityNet.END_SNAP * 0.5, col)
+				if _uline_a == Vector3.INF:
+					renderer.update_road_preview([])
+					hud.show_tooltip("%s 시작점 — %s\n(하늘색: 통전 중 · 주황: 미통전 · 빨강: 미연결)" % [kname, str(p_cur["label"])], _mouse_pos)
+				else:
+					var ev := sim.evaluate_utility_line(_sub, _uline_a, _hover_world)
+					var pts: Array[Vector3] = [_uline_a, _hover_world]
+					renderer.update_road_preview(pts, 1.4, ev["valid"])
+					var p_a := sim.util.point_power_status(sim, _uline_a)
+					var verdict := ""
+					if not ev["valid"]:
+						verdict = "\n✖ " + str(ev["reason"])
+					elif str(p_cur["target"]) == "":
+						verdict = "\n⚠ 끝점이 도로·시설에 닿지 않음 (공중 종단)"
+					elif bool(p_a["energized"]) or bool(p_cur["energized"]):
+						verdict = "\n⚡ 송전 연결됨! (전력 공급 개시)"
+					else:
+						verdict = "\n⚠ 양쪽 모두 발전소 미연결 (발전소와 이어야 송전)"
+					hud.show_tooltip("%s %.0fm · ₩%s → %s%s" % [kname, Vector2(_uline_a.x - _hover_world.x, _uline_a.z - _hover_world.z).length(),
+						SkylinesHUD._fmt_num(int(ev["cost"])), str(p_cur["label"]), verdict], _mouse_pos)
 			else:
-				var ev := sim.evaluate_utility_line(_sub, _uline_a, _hover_world)
-				var pts: Array[Vector3] = [_uline_a, _hover_world]
-				renderer.update_road_preview(pts, 1.4, ev["valid"])
-				hud.show_tooltip("%s %.0fm · ₩%s → %s%s\n오른쪽 클릭: 취소" % [kname, Vector2(_uline_a.x - _hover_world.x, _uline_a.z - _hover_world.z).length(),
-					SkylinesHUD._fmt_num(int(ev["cost"])), tname, "" if ev["valid"] else "\n✖ " + str(ev["reason"])], _mouse_pos)
+				var col := Color(0.35, 0.75, 1.0, 0.9)
+				renderer.show_brush(_hover_world, UtilityNet.END_SNAP * 0.5, col)
+				var tgt := sim.util.endpoint_target(sim, _hover_world, _sub)
+				var tname: String = {"road": "도로", "building": "시설", "line": "다른 선 끝", "": "연결 대상 없음"}[tgt]
+				if _uline_a == Vector3.INF:
+					renderer.update_road_preview([])
+					hud.show_tooltip("%s 시작점 클릭 — %s" % [kname, tname], _mouse_pos)
+				else:
+					var ev := sim.evaluate_utility_line(_sub, _uline_a, _hover_world)
+					var pts: Array[Vector3] = [_uline_a, _hover_world]
+					renderer.update_road_preview(pts, 1.4, ev["valid"])
+					hud.show_tooltip("%s %.0fm · ₩%s → %s%s\n오른쪽 클릭: 취소" % [kname, Vector2(_uline_a.x - _hover_world.x, _uline_a.z - _hover_world.z).length(),
+						SkylinesHUD._fmt_num(int(ev["cost"])), tname, "" if ev["valid"] else "\n✖ " + str(ev["reason"])], _mouse_pos)
 		"district":
 			var did := sim.districts.at(_hover_world)
 			var col: Color = Color(0.95, 0.45, 0.45, 0.9) if _sub == "erase" else (Districts.COLORS[int(sim.districts.get_d(did).get("color_idx", 0))] if did > 0 else Color(0.85, 0.75, 1.0))
@@ -1819,6 +1856,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_end_drag_action()
 			elif _active_touch_idx < 0:
 				_active_touch_idx = st.index
+				if _tool != "inspect" and not _touch_pan_mode:
+					hud.auto_collapse_for_touch_work()
 		return
 	if event is InputEventScreenDrag:
 		var sd: InputEventScreenDrag = event
@@ -1961,7 +2000,11 @@ func _unhandled_input(event: InputEvent) -> void:
 								_stop_follow(false)
 								_clear_route_view()
 								hud.close_inspector()
-								if gh["hit"] and sim.districts.at(gh["pos"]) > 0:
+								var uline_hit: Dictionary = sim.util.line_near(gh["pos"], 22.0) if gh["hit"] else {}
+								if not uline_hit.is_empty() and str(uline_hit.get("kind", "")) == "power":
+									var pst := sim.util.line_power_status(sim, int(uline_hit["id"]))
+									hud.toast("송전선 #%d — %s" % [int(uline_hit["id"]), str(pst.get("label", ""))])
+								elif gh["hit"] and sim.districts.at(gh["pos"]) > 0:
 									hud.show_district(sim.districts.at(gh["pos"]))
 			return
 		var hit := _raycast_ground(mb.position)
@@ -2016,6 +2059,11 @@ func _unhandled_input(event: InputEvent) -> void:
 					else:
 						_uline_a = hit["pos"]
 				elif str(undo.single("송전선·상수도관", _rect_at(hit["pos"], 10.0), func(): return sim.build_utility_line(_sub, _uline_a, hit["pos"]), true)) == "":
+					if _sub == "power" and not sim.util.lines.is_empty():
+						var nl: Dictionary = sim.util.lines[sim.util.lines.size() - 1]
+						renderer.refresh_utility(sim)
+						var pst := sim.util.line_power_status(sim, int(nl["id"]))
+						hud.toast("송전선 연결: %s" % str(pst.get("label", "")))
 					# chain: the next line starts where this one ended
 					_uline_a = hit["pos"]
 			"district":
@@ -4006,6 +4054,39 @@ func _parse_cli_screenshot_args() -> void:
 					renderer.update_ambient(0.1, sim.roads, int(pick_p["id"]))
 					_select_citizen(pick_p)
 					hud.refresh_telemetry(sim)
+			"--preset=v126_mobile_collapsed_road":
+				hud._touch_ui = true
+				hud.select_tool_external("roads")
+				hud.set_tray_collapsed(true)
+				var cx_m: float = TerrainField.WORLD_CENTER - 220.0
+				var cz_m: float = TerrainField.WORLD_CENTER + 140.0
+				cam.target = Vector3(cx_m, TerrainField.sample_height(cx_m, cz_m), cz_m)
+				cam.yaw_deg = 32.0; cam.pitch_deg = 40.0; cam.distance = 220.0
+			"--preset=v126_power_lines_status":
+				sim.state["treasury"] = 2000000
+				var cz_p: float = TerrainField.WORLD_CENTER + 480.0
+				var cx_p: float = TerrainField.WORLD_CENTER - 360.0
+				# Build a live energized line (plant -> road), a partial line (plant -> empty field), and a dead unpowered line
+				var p_road_a := Vector3(cx_p - 120.0, 0.0, cz_p); p_road_a.y = TerrainField.sample_height(p_road_a.x, p_road_a.z)
+				var p_road_b := Vector3(cx_p + 140.0, 0.0, cz_p); p_road_b.y = TerrainField.sample_height(p_road_b.x, p_road_b.z)
+				sim.build_road(p_road_a, p_road_b, RoadNetwork.RoadType.TWO_LANE)
+				var p_plant := Vector3(cx_p - 90.0, 0.0, cz_p + 150.0); p_plant.y = TerrainField.sample_height(p_plant.x, p_plant.z)
+				sim.place_service("wind", p_plant, 0.0)
+				# Live line: wind plant -> road
+				sim.util.add_line("power", p_plant, p_road_a + Vector3(30.0, 0.0, 0.0))
+				# Partial line: wind plant -> empty field (dangling end)
+				var p_empty := Vector3(cx_p + 70.0, 0.0, cz_p + 170.0); p_empty.y = TerrainField.sample_height(p_empty.x, p_empty.z)
+				sim.util.add_line("power", p_plant, p_empty)
+				# Dead line: isolated road -> empty field (no power plant)
+				var p_dead_a := Vector3(cx_p + 130.0, 0.0, cz_p + 120.0); p_dead_a.y = TerrainField.sample_height(p_dead_a.x, p_dead_a.z)
+				var p_dead_b := Vector3(cx_p + 230.0, 0.0, cz_p + 210.0); p_dead_b.y = TerrainField.sample_height(p_dead_b.x, p_dead_b.z)
+				sim.util.add_line("power", p_dead_a, p_dead_b)
+				sim.run_tick(0.0)
+				_set_infoview("power")
+				hud.set_active_infoview("power")
+				renderer.refresh_utility(sim)
+				cam.target = Vector3(cx_p + 40.0, TerrainField.sample_height(cx_p + 40.0, cz_p + 110.0) + 12.0, cz_p + 110.0)
+				cam.yaw_deg = 24.0; cam.pitch_deg = 36.0; cam.distance = 290.0
 	if cam.is_processing():
 		cam.snap_immediately()
 

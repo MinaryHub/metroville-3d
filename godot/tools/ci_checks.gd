@@ -1159,6 +1159,50 @@ func city_simulator_lab() -> void:
 		and (c_path["pts"] as PackedVector3Array).size() >= 3,
 		"pick=%s name=%s age=%d act=%s pts=%d" % [str(pick_ok), str(c_info.get("name", "")), int(c_info.get("age", 0)), str(c_info.get("activity", "")), (c_path["pts"] as PackedVector3Array).size()])
 
+	# 18) Intuitive power line energized/partial/dead status detection (v1.26.0)
+	var sim_pw := CitySimulation.new()
+	sim_pw.new_city()
+	sim_pw.state["treasury"] = 500000
+	var cx_pw := TerrainField.WORLD_CENTER - 260.0
+	var cz_pw := TerrainField.WORLD_CENTER + 220.0
+	var r_a := Vector3(cx_pw - 80.0, 0.0, cz_pw); r_a.y = TerrainField.sample_height(r_a.x, r_a.z)
+	var r_b := Vector3(cx_pw + 80.0, 0.0, cz_pw); r_b.y = TerrainField.sample_height(r_b.x, r_b.z)
+	sim_pw.build_road(r_a, r_b, RoadNetwork.RoadType.TWO_LANE)
+	var pl_p := Vector3(cx_pw - 60.0, 0.0, cz_pw + 130.0); pl_p.y = TerrainField.sample_height(pl_p.x, pl_p.z)
+	sim_pw.place_service("wind", pl_p, 0.0)
+	var l_live := sim_pw.util.add_line("power", pl_p, r_a + Vector3(20.0, 0.0, 0.0))
+	var l_part := sim_pw.util.add_line("power", pl_p, Vector3(cx_pw + 110.0, pl_p.y, cz_pw + 180.0))
+	var l_dead := sim_pw.util.add_line("power", Vector3(cx_pw + 260.0, pl_p.y, cz_pw + 260.0), Vector3(cx_pw + 360.0, pl_p.y, cz_pw + 260.0))
+	sim_pw.run_tick(0.0)
+	var st_live := sim_pw.util.line_power_status(sim_pw, int(l_live["id"]))
+	var st_part := sim_pw.util.line_power_status(sim_pw, int(l_part["id"]))
+	var st_dead := sim_pw.util.line_power_status(sim_pw, int(l_dead["id"]))
+	var pt_live := sim_pw.util.point_power_status(sim_pw, r_b)
+	check("utility.power_line_live_partial_dead_status",
+		str(st_live["status"]) == "live" and bool(st_live["energized"])
+		and str(st_part["status"]) == "partial" and bool(st_part["energized"]) and not bool(st_part["b_linked"])
+		and str(st_dead["status"]) == "dead" and not bool(st_dead["energized"])
+		and bool(pt_live["energized"]) and str(pt_live["target"]) == "road",
+		"live=%s part=%s dead=%s pt=%s" % [str(st_live["status"]), str(st_part["status"]), str(st_dead["status"]), str(pt_live["label"])])
+
+	# 19) Mobile collapsible tray + bottom dock fold-away UX (v1.26.0)
+	var hud_m := SkylinesHUD.new()
+	hud_m.setup(sim_pw)
+	hud_m._touch_ui = true
+	hud_m.select_tool_external("roads")
+	var open_ok: bool = hud_m._tray.visible and hud_m._dock.visible and not hud_m._tray_pill.visible
+	hud_m.auto_collapse_for_touch_work()
+	var folded_ok: bool = hud_m.is_tray_collapsed() and not hud_m._tray.visible and not hud_m._dock.visible and hud_m._tray_pill.visible
+	hud_m.set_tray_collapsed(false)
+	var reopen_ok: bool = not hud_m.is_tray_collapsed() and hud_m._tray.visible and hud_m._dock.visible and not hud_m._tray_pill.visible
+	hud_m.reset_tools()
+	var reset_ok: bool = not hud_m._tray.visible and hud_m._dock.visible and not hud_m._tray_pill.visible
+	hud_m.free()
+	check("hud.mobile_tray_collapse_expand",
+		open_ok and folded_ok and reopen_ok and reset_ok,
+		"open=%s folded=%s reopen=%s reset=%s" % [str(open_ok), str(folded_ok), str(reopen_ok), str(reset_ok)])
+
+
 
 
 

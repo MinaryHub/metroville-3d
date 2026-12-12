@@ -43,15 +43,21 @@ var _wroot: Dictionary = {}     # key -> water root
 var _wdist: Dictionary = {}     # key -> metres of main from the nearest supplied source
 var _sdist: Dictionary = {}     # key -> metres of road from the nearest sewage plant
 var _gdist: Dictionary = {}     # key -> metres of road from the nearest garbage facility
+var _pgen_roots: Dictionary = {} # power grid root -> active MW generation
+var _line_resolved: Dictionary = {} # line_id -> [a_linked: bool, b_linked: bool]
 var _acc: Dictionary = {}       # bid -> [seg_id, t] or [] (no road in reach)
 var _acc_sig: String = ""
 var _sig: String = ""
+var status_sig: String = ""
 
 func clear() -> void:
 	lines.clear()
 	next_id = 1
 	lines_version += 1
 	_sig = ""
+	status_sig = ""
+	_pgen_roots.clear()
+	_line_resolved.clear()
 
 func to_dict() -> Dictionary:
 	var out: Array = []
@@ -332,6 +338,38 @@ func _solve(sim: CitySimulation) -> void:
 		_proot[k] = _find(pw, int(k))
 	for k in wt.keys():
 		_wroot[k] = _find(wt, int(k))
+	# Track active power generation (MW) per connected power grid root
+	_pgen_roots.clear()
+	var outage_bid: int = int(sim.state.get("outage_bid", -1))
+	for bl in sim.buildings:
+		if bl["status"] != "active" or int(bl["id"]) == outage_bid:
+			continue
+		var sp_p: Dictionary = CitySimulation.BUILDING_SPECS[bl["type"]]
+		var p_mw: float = float(sp_p["pow"])
+		if p_mw <= 0.0:
+			continue
+		var bk := _bkey(int(bl["id"]))
+		var pr: int = int(_proot.get(bk, 0))
+		if pr == 0:
+			var acc_p := access_of(sim, bl)
+			if not acc_p.is_empty() and roads.segments.has(int(acc_p[0])):
+				var sg_p: Dictionary = roads.segments[int(acc_p[0])]
+				pr = int(_proot.get(int(sg_p["start_id"]), 0))
+		if pr != 0:
+			_pgen_roots[pr] = float(_pgen_roots.get(pr, 0.0)) + p_mw
+	_line_resolved.clear()
+	var sig_parts: PackedStringArray = [str(lines_version)]
+	for li in range(lines.size()):
+		var l: Dictionary = lines[li]
+		var lid: int = int(l["id"])
+		var a_ok: bool = not (resolved[li][0] as Array).is_empty()
+		var b_ok: bool = not (resolved[li][1] as Array).is_empty()
+		_line_resolved[lid] = [a_ok, b_ok]
+		if l["kind"] == "power":
+			var lr: int = int(_proot.get(_lkey(lid, 0), 0))
+			var live_b: bool = float(_pgen_roots.get(lr, 0.0)) > 0.0
+			sig_parts.append("%d:%d%d%d" % [lid, 1 if live_b else 0, 1 if a_ok else 0, 1 if b_ok else 0])
+	status_sig = "|".join(sig_parts)
 	# water pressure comes from pumps and from reservoirs (배수지) on a network that has a pump feeding it
 	var srcs: Dictionary = {}
 	var fed: Dictionary = {}
@@ -346,6 +384,47 @@ func _solve(sim: CitySimulation) -> void:
 	for k in plants:
 		ssrc[k] = 0.0
 	_sdist = _dijkstra(sadj, ssrc, sewer_reach() * 2.0)
+
+func line_power_status(sim: CitySimulation, line_id: int) -> Dictionary:
+	update(sim)
+	for l in lines:
+		if int(l["id"]) != line_id:
+			continue
+		if str(l["kind"]) != "power":
+			return {"id": line_id, "kind": str(l["kind"]), "status": "water", "energized": false, "a_linked": true, "b_linked": true, "grid_mw": 0.0, "label": "광역 상수도관"}
+		var lr: int = int(_proot.get(_lkey(line_id, 0), 0))
+		var mw: float = float(_pgen_roots.get(lr, 0.0))
+		var ab: Array = _line_resolved.get(line_id, [false, false])
+		var a_ok: bool = bool(ab[0])
+		var b_ok: bool = bool(ab[1])
+		var st := "dead"
+		var lbl := "✖ 미통전 (발전소와 연결되지 않음)"
+		if mw > 0.0 and a_ok and b_ok:
+			st = "live"
+			lbl = "⚡ 송전 중 (계통 발전 %.0f MW · 양단 연결)" % mw
+		elif mw > 0.0:
+			st = "partial"
+			lbl = "⚠ 한쪽 끝 미연결 (발전 %.0f MW · 반대편을 도로/시설에 이으세요)" % mw
+		elif not a_ok and not b_ok:
+			st = "dead"
+			lbl = "✖ 미연결 · 무전압 (양쪽 끝을 발전소·도로에 연결하세요)"
+		return {"id": line_id, "kind": "power", "status": st, "energized": mw > 0.0, "a_linked": a_ok, "b_linked": b_ok, "grid_mw": mw, "label": lbl}
+	return {}
+
+func point_power_status(sim: CitySimulation, p: Vector3) -> Dictionary:
+	update(sim)
+	var r := _resolve(sim, p, -1, "power")
+	if r.is_empty():
+		return {"target": "", "energized": false, "grid_mw": 0.0, "label": "연결 대상 없음"}
+	var k: int = int(r[0][0])
+	var target := "road" if k > 0 else ("building" if k > -10000000 else "line")
+	var mw := 0.0
+	for item in r:
+		var root: int = int(_proot.get(int(item[0]), 0))
+		mw = maxf(mw, float(_pgen_roots.get(root, 0.0)))
+	var t_ko: String = str({"road": "도로", "building": "시설", "line": "송전선 끝"}.get(target, ""))
+	var lbl := ("⚡ 통전 %s (%.0f MW)" % [t_ko, mw]) if mw > 0.0 else ("✖ 미통전 %s" % t_ko)
+	return {"target": target, "energized": mw > 0.0, "grid_mw": mw, "label": lbl}
 
 static func _edge(adj: Dictionary, a: int, b: int, w: float) -> void:
 	if not adj.has(a): adj[a] = []

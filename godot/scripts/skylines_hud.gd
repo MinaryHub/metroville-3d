@@ -2787,6 +2787,13 @@ func _on_notify(text: String, kind: String) -> void:
 	tw.tween_property(p, "modulate:a", 0.0, 0.6)
 	tw.tween_callback(p.queue_free)
 
+func clear_toasts() -> void:
+	if _toast_box == null:
+		return
+	for c in _toast_box.get_children():
+		_toast_box.remove_child(c)
+		c.queue_free()
+
 static func _fmt_num(n: int) -> String:
 	var neg := n < 0
 	var s := str(absi(n))

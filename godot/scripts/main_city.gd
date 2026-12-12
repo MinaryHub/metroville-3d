@@ -3243,6 +3243,8 @@ func _parse_cli_screenshot_args() -> void:
 				cam.yaw_deg = float(v[2]); cam.pitch_deg = float(v[3]); cam.distance = float(v[4])
 		if arg == "--nohud":
 			hud.visible = false
+		if arg == "--cleantoasts":
+			hud.clear_toasts()
 		if arg == "--drawprobe":
 			_drawprobe_i = 0
 		if arg.begins_with("--hide="):   # profiling: hide renderer layers by node name ("labels" = Label3D signs)
@@ -3955,17 +3957,37 @@ func _parse_cli_screenshot_args() -> void:
 				sim.step_frame(0.5, 1.0)
 				renderer.sync_vehicles(sim)
 				var pick_v: Dictionary = {}
+				var best_score := -1e9
 				for v in sim.vehicles:
-					if (v.get("segs", []) as Array).size() >= 4:
+					var sc_n := (v.get("segs", []) as Array).size()
+					var sid0: int = int(v.get("seg_id", -1))
+					if sc_n < 4 or not sim.roads.segments.has(sid0):
+						continue
+					var sg0: Dictionary = sim.roads.segments[sid0]
+					if int(sg0.get("elev", 0)) != 0 or bool(sg0.get("regional", false)):
+						continue
+					var rtype0: int = int(sg0["type"])
+					if rtype0 != RoadNetwork.RoadType.TWO_LANE and rtype0 != RoadNetwork.RoadType.FOUR_LANE:
+						continue
+					var vp0 := renderer.vehicle_visual_pos(sim, int(v["id"]))
+					if vp0 == Vector3.INF:
+						continue
+					var d_ctr := Vector2(vp0.x - TerrainField.WORLD_CENTER, vp0.z - TerrainField.WORLD_CENTER).length()
+					if d_ctr > 900.0:
+						continue
+					var tall_pen := 0.0
+					for nb in sim.buildings_near(vp0, 65.0):
+						tall_pen += maxf(0.0, float(nb.get("h", 0.0)) - 22.0) * 2.0
+					var sc := float(sc_n) * 35.0 - tall_pen - d_ctr * 0.1
+					if sc > best_score:
+						best_score = sc
 						pick_v = v
-						break
 				if pick_v.is_empty() and not sim.vehicles.is_empty():
 					pick_v = sim.vehicles[0]
 				if not pick_v.is_empty():
 					_select_vehicle(pick_v)
-					var vp := renderer.vehicle_visual_pos(sim, int(pick_v["id"]))
-					cam.target = vp + Vector3(0.0, 3.0, 0.0)
-					cam.yaw_deg = 25.0; cam.pitch_deg = 54.0; cam.distance = 185.0
+					_start_follow(int(pick_v["id"]))
+					cam.yaw_deg = 32.0; cam.pitch_deg = 42.0; cam.distance = 115.0
 			"--preset=v125_citizen_inspector":
 				sim.state["time_hours"] = 8.4
 				renderer.update_ambient(0.1, sim.roads)

@@ -289,6 +289,7 @@ func _ready() -> void:
 			hud.show_milestone_popup(idx)
 	)
 	hud.load_requested.connect(_load_slot)
+	hud.delete_save_requested.connect(_delete_save_slot)
 	hud.backup_file_export_requested.connect(_on_backup_file_export)
 	hud.backup_file_import_requested.connect(_on_backup_file_import)
 	hud.backup_code_copy_requested.connect(_on_backup_code_copy)
@@ -1885,6 +1886,8 @@ func _update_road_hover() -> void:
 
 # Esc, the touch "cancel" button and Android back: undo the innermost thing that is open
 func _cancel_action() -> bool:
+	if hud.close_confirm():
+		return true
 	if _map_mode:
 		_set_map_mode(false)
 	elif _line_id >= 0:
@@ -2021,6 +2024,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_P: hud.toggle_policy_panel()
 			KEY_T: ai_panel.toggle(not ai_panel.visible)
 			KEY_L: _cycle_lighting()
+			KEY_V: hud.toggle_view_preset()
 			KEY_M: _set_map_mode(not _map_mode)
 			KEY_F5: _save_slot(SaveSystem.QUICK)
 			KEY_F9: _load_slot(SaveSystem.QUICK)
@@ -2366,7 +2370,7 @@ func _undo() -> void:
 	if label != "":
 		audio.play("undo")
 	renderer.clear_hover(sim)
-	hud.set_undo_available(undo.can_undo())
+	hud.set_undo_available(undo.can_undo(), undo.last_label())
 	if label == "":
 		hud.toast("되돌릴 작업이 없습니다")
 	else:
@@ -2686,8 +2690,13 @@ func _set_map_mode(on: bool) -> void:
 		return
 	_map_mode = on
 	_cancel_draw()
+	_end_drag_action(false)
+	_staged_active = false
+	_staged_retap_pending = false
 	if on:
 		hud.reset_tools()
+		hud.close_panels()
+		hud.close_inspector()
 		_cam_before_map = [cam.target, cam.yaw_deg, cam.pitch_deg, cam.distance]
 		cam.target = Vector3(TerrainField.WORLD_CENTER, 30.0, TerrainField.WORLD_CENTER)
 		cam.yaw_deg = 0.0
@@ -2736,6 +2745,11 @@ func _save_slot(slot: String, silent: bool = false) -> void:
 	elif not silent:
 		hud.toast("저장 완료 (%s) · %s" % [slot, GameVersion.display()])
 	hud.refresh_save_slots()
+
+func _delete_save_slot(slot: String) -> void:
+	SaveSystem.delete(slot)
+	hud.refresh_save_slots()
+	hud.toast("저장 슬롯을 삭제했습니다 (%s)" % slot)
 
 func _load_slot(slot: String) -> void:
 	_set_map_mode(false)
@@ -4249,6 +4263,22 @@ func _parse_cli_screenshot_args() -> void:
 				hud.toggle_stats_panel()
 				hud.toast("v1.28.0 상단 중앙 알림 — 튜토리얼 자동 접힘")
 				cam.yaw_deg = 28.0; cam.pitch_deg = 38.0; cam.distance = 260.0
+			"--preset=v129_desktop_menu_badges":
+				_set_speed(0.0)
+				_set_infoview("traffic")
+				hud.set_active_infoview("traffic")
+				hud.open_menu()
+				hud.select_menu_tab(1)
+				cam.set_downtown_view()
+				cam.distance = 360.0
+			"--preset=v129_mobile_confirm_and_inspector":
+				for b_i in sim.buildings:
+					if str(b_i["type"]) in ["hospital", "landmark", "university", "seaport", "airport", "wind", "water"]:
+						hud.show_inspector(b_i)
+						break
+				hud.ask_confirm("새 도시 시작", "현재 도시의 저장하지 않은 변경 사항은 사라집니다.\n빈 땅에서 새 도시를 시작할까요?", "새 도시 시작", Callable())
+				cam.set_downtown_view()
+				cam.distance = 380.0
 	if cam.is_processing():
 		cam.snap_immediately()
 

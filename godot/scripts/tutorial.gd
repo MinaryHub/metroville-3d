@@ -62,16 +62,16 @@ func _init() -> void:
 			"title": "주거 구역(집) 지정하기",
 			"summary": "시민이 살 집을 지을 '1종 주거' 구역을 16칸 이상 칠하세요.",
 			"steps_pc": [
-				"1. 하단 [용도지역] → '1종 주거'(초록)를 선택하세요.",
+				"1. 하단 [용도지역] → '1종 주거'(노랑)를 선택하세요.",
 				"2. 도로 양옆에 생긴 격자 칸 위를 좌클릭 드래그(사각형 영역)로 칠하세요.",
-				"3. 초록색 주거 구역이 16칸 이상 채워지면 자동으로 다음 단계로 넘어갑니다."
+				"3. 노란색 주거 구역이 16칸 이상 채워지면 자동으로 다음 단계로 넘어갑니다."
 			],
 			"steps_mobile": [
-				"1. 하단 [용도지역] → '1종 주거'(초록)를 선택하세요. (메뉴는 자동으로 접힙니다)",
+				"1. 하단 [용도지역] → '1종 주거'(노랑)를 선택하세요. (메뉴는 자동으로 접힙니다)",
 				"2. 도로 옆 격자 위를 한 손가락으로 드래그하면 사각형 영역이 한 번에 칠해집니다.",
-				"3. 초록색 주거 구역을 16칸 이상 지정해 주세요."
+				"3. 노란색 주거 구역을 16칸 이상 지정해 주세요."
 			],
-			"tip": "용도지역을 칠해 두면 전·수도가 들어오는 즉시 주민들이 입주해 건물을 직접 짓습니다. 실수했다면 '해제'나 실행 취소(↩)를 쓰세요.",
+			"tip": "용도지역을 칠해 두면 전·수도가 들어오는 즉시 주민들이 입주해 건물을 직접 짓습니다. 실수했다면 '해제'나 실행 취소(Ctrl+Z)를 쓰세요.",
 			"highlight": "zoning",
 			"action_id": "open_zoning_res",
 			"action_label": "▶ 1종 주거 바로 선택",
@@ -83,12 +83,12 @@ func _init() -> void:
 			"title": "상가와 일터 만들기",
 			"summary": "주민이 장을 보고 일할 '근린상업'과 '준공업'을 각 6칸 이상 지정하세요.",
 			"steps_pc": [
-				"1. [용도지역]에서 '근린상업'(파랑)을 골라 주거지 근처 도로변에 6칸 이상 칠하세요.",
-				"2. 이어서 '준공업'(주황)을 골라 주거지와 살짝 떨어진 도로변에 6칸 이상 칠하세요."
+				"1. [용도지역]에서 '근린상업'(분홍)을 골라 주거지 근처 도로변에 6칸 이상 칠하세요.",
+				"2. 이어서 '준공업'(보라)을 골라 주거지와 살짝 떨어진 도로변에 6칸 이상 칠하세요."
 			],
 			"steps_mobile": [
-				"1. 하단 [▲ 메뉴 열기]를 눌러 '근린상업'(파랑)을 고르고 도로변에 6칸 이상 드래그하세요.",
-				"2. 다시 [▲ 메뉴 열기] → '준공업'(주황)을 골라 주거지에서 조금 떨어진 곳에 6칸 이상 칠하세요."
+				"1. 하단 [▲ 메뉴 열기]를 눌러 '근린상업'(분홍)을 고르고 도로변에 6칸 이상 드래그하세요.",
+				"2. 다시 [▲ 메뉴 열기] → '준공업'(보라)을 골라 주거지에서 조금 떨어진 곳에 6칸 이상 칠하세요."
 			],
 			"tip": "공업 지역은 미세먼지와 소음을 냅니다. 주거지와 한 블록 이상 떨어뜨려 배치하면 주민 행복도가 높아집니다.",
 			"highlight": "zoning",
@@ -114,7 +114,7 @@ func _init() -> void:
 			"tip": "송전선이 하늘색(전류 펄스 이동)이면 정상 통전, 주황/빨강이면 한쪽 끝이나 발전소가 미연결 상태입니다!",
 			"highlight": "power",
 			"action_id": "open_power_wind",
-			"action_label": "⚡ 풍력 발전기 바로 선택",
+			"action_label": "▶ 풍력 발전기 바로 선택",
 			"focus_kind": "power_spot",
 			"check": "power"
 		},
@@ -456,10 +456,10 @@ func progress(main: Node) -> Dictionary:
 			ratio = (0.5 if has_gen else 0.0) + (0.5 if connected else 0.0)
 			items = [
 				{"label": "발전소(풍력 발전기) 건설", "ok": has_gen, "detail": "%.0f MW" % float(sim.state["power_prod"])},
-				{"label": "마을 도로망에 전력 연결됨", "ok": connected, "detail": "⚡ 송전 중" if connected else "미연결"}
+				{"label": "마을 도로망에 전력 연결됨", "ok": connected, "detail": "송전 중" if connected else "미연결"}
 			]
 			if has_gen and not connected:
-				hint = "⚠ 발전소가 도로와 떨어져 있습니다! [전력] → '송전선'으로 발전소와 도로를 이으면 하늘색으로 통전됩니다."
+				hint = "[주의] 발전소가 도로와 떨어져 있습니다! [전력] → '송전선'으로 발전소와 도로를 이으면 하늘색으로 통전됩니다."
 		"water":
 			var has_w := float(sim.state["water_prod"]) > 0.0
 			var w_conn := has_w and _has_water_connected_road(sim)
@@ -470,7 +470,7 @@ func progress(main: Node) -> Dictionary:
 				{"label": "마을 도로망에 상수도 연결됨", "ok": w_conn, "detail": "급수 중" if w_conn else "미연결"}
 			]
 			if has_w and not w_conn:
-				hint = "⚠ 취수장이 마을 도로와 떨어져 있습니다! 도로를 연장하거나 [수도] → '상수도관'으로 연결하세요."
+				hint = "[주의] 취수장이 마을 도로와 떨어져 있습니다! 도로를 연장하거나 [수도] → '상수도관'으로 연결하세요."
 		"pop":
 			var pop := int(sim.state["population"])
 			var sp_v := float(main.get("_speed_mult")) if main.get("_speed_mult") != null else 1.0
@@ -484,7 +484,7 @@ func progress(main: Node) -> Dictionary:
 			if sp_v <= 0.01:
 				hint = "[일시정지] 시간이 멈춰 있습니다! ▶▶ 버튼을 눌러 시간을 흐르게 하세요."
 			elif pop < 150 and int(sim.state.get("util_nogrid", 0)) > 0:
-				hint = "⚠ 전기·수도가 닿지 않는 건물이 있습니다. 송전선·상수도관 연결을 확인하세요."
+				hint = "[주의] 전기·수도가 닿지 않는 건물이 있습니다. 송전선·상수도관 연결을 확인하세요."
 		"infoview":
 			var mode: String = main.renderer.get_info_mode()
 			done = mode != "none"

@@ -1305,6 +1305,107 @@ func city_simulator_lab() -> void:
 		chunk_cnt > 0 and iv_on_ok and iv_off_ok and hv_on_ok and hv_off_ok,
 		"chunks=%d iv=%s/%s hover=%s/%s" % [chunk_cnt, str(iv_on_ok), str(iv_off_ok), str(hv_on_ok), str(hv_off_ok)])
 
+	# 23) v1.29.0 Stage 3: tabbed menu, save delete/disable, confirmation dialog, pause/infoview badges, inspector icons & tutorial colors
+	var hud_s3 := SkylinesHUD.new()
+	hud_s3.setup(sim_tut)
+	var tabs_ok: bool = hud_s3._menu_tabs.size() == 3
+	hud_s3.select_menu_tab(1)
+	var tab_sw_ok: bool = hud_s3._menu_tabs[1].visible and not hud_s3._menu_tabs[0].visible
+	var cf_ran := [false]
+	hud_s3.ask_confirm("테스트", "확인 테스트", "실행", func(): cf_ran[0] = true)
+	var cf_open: bool = hud_s3._confirm_modal.visible
+	hud_s3._confirm_ok.pressed.emit()
+	var cf_ok: bool = cf_ran[0] and not hud_s3._confirm_modal.visible
+	cf_ran[0] = false
+	hud_s3.ask_confirm("취소", "취소 테스트", "실행", func(): cf_ran[0] = true)
+	var cf_cancel: bool = hud_s3.close_confirm() and not hud_s3._confirm_modal.visible and not cf_ran[0]
+	hud_s3.set_speed_highlight(0.0)
+	var pause_b_ok: bool = hud_s3._pause_badge.visible and hud_s3._toast_cc.offset_top >= 90.0
+	hud_s3.set_speed_highlight(1.0)
+	hud_s3.set_active_infoview("traffic")
+	var iv_b_ok: bool = not hud_s3._pause_badge.visible and hud_s3._iv_badge.visible and hud_s3._iv_badge.text.contains("교통")
+	hud_s3.set_active_infoview("none")
+	var iv_b_off: bool = not hud_s3._iv_badge.visible
+	var icons_ok := true
+	var icon_cases := {"airport": "plane", "seaport": "port", "landfill": "recycle", "reservoir": "water", "ktx": "bus", "library": "edu"}
+	for bt_k in icon_cases.keys():
+		var fake_b := sim_tut._make_building(bt_k, Vector3(TerrainField.WORLD_CENTER, 20.0, TerrainField.WORLD_CENTER), 0.0, 1)
+		hud_s3.show_inspector(fake_b)
+		if hud_s3._insp_icon.icon != str(icon_cases[bt_k]):
+			icons_ok = false
+	var tut_col_ok: bool = str(t_obj.steps[2]["steps_pc"][0]).contains("노랑") and str(t_obj.steps[3]["steps_pc"][0]).contains("분홍") and str(t_obj.steps[3]["steps_pc"][1]).contains("보라")
+	hud_s3.free()
+	check("hud.v129_tabs_confirm_badges_and_icons",
+		tabs_ok and tab_sw_ok and cf_open and cf_ok and cf_cancel and pause_b_ok and iv_b_ok and iv_b_off and icons_ok and tut_col_ok,
+		"tabs=%s/%s cf=%s/%s/%s badges=%s/%s/%s icons=%s tut=%s" % [
+			str(tabs_ok), str(tab_sw_ok), str(cf_open), str(cf_ok), str(cf_cancel),
+			str(pause_b_ok), str(iv_b_ok), str(iv_b_off), str(icons_ok), str(tut_col_ok)])
+
+	# 24) v1.29.0 Stage 4: >40m building click, oneway road split preservation, UHI parks, water outage, terrain_edits load order & monotonic citizen IDs
+	var sim_s4 := CitySimulation.new()
+	sim_s4.new_city()
+	sim_s4.state["treasury"] = 900000
+	sim_s4.state["unlock_all"] = true
+	var c4x: float = TerrainField.WORLD_CENTER - 220.0
+	var c4z: float = TerrainField.WORLD_CENTER + 220.0
+	var ap_b := sim_s4._make_building("airport", Vector3(c4x, TerrainField.sample_height(c4x, c4z), c4z), 0.0, 1)
+	sim_s4._register(ap_b)
+	var hit_far := sim_s4.find_building_at(Vector3(c4x + 52.0, 0.0, c4z), 1.0)
+	var big_hit_ok: bool = not hit_far.is_empty() and int(hit_far["id"]) == int(ap_b["id"])
+	var ow_seg := sim_s4.roads.add_segment(Vector3(c4x - 100.0, 20.0, c4z - 120.0), Vector3(c4x + 100.0, 20.0, c4z - 120.0), RoadNetwork.RoadType.TWO_LANE)
+	sim_s4.roads.set_oneway(int(ow_seg["id"]), 1)
+	var split_ids: Array = []
+	sim_s4.roads.split_segment(int(ow_seg["id"]), 0.5, split_ids)
+	var ow_split_ok: bool = split_ids.size() == 2 and int(sim_s4.roads.segments[split_ids[0]].get("oneway", 0)) == 1 and int(sim_s4.roads.segments[split_ids[1]].get("oneway", 0)) == 1
+	# Water outage & UHI park cooling
+	var wp_b := sim_s4._make_building("water", Vector3(c4x, 12.0, c4z - 140.0), 0.0, 1)
+	sim_s4._register(wp_b)
+	sim_s4.run_tick(0.0)
+	var wat_on: float = float(sim_s4.state["water_prod"])
+	wp_b["status"] = "flooded"
+	sim_s4.run_tick(0.0)
+	var wat_off: float = float(sim_s4.state["water_prod"])
+	var wat_out_ok: bool = wat_on > 400.0 and wat_off < 1.0
+	sim_s4.planted_trees.clear()
+	sim_s4.run_tick(0.0)
+	var uhi_pre: float = float(sim_s4.state["uhi_delta"])
+	for pi in range(6):
+		var pk_b := sim_s4._make_building("park", Vector3(c4x + float(pi) * 28.0, 20.0, c4z - 170.0), 0.0, 1)
+		sim_s4._register(pk_b)
+	sim_s4.run_tick(0.0)
+	var uhi_post: float = float(sim_s4.state["uhi_delta"])
+	var uhi_park_ok: bool = uhi_pre >= 0.5 and uhi_post < uhi_pre
+	# Terrain edits load-order roundtrip
+	var tf_pt := Vector3(c4x - 180.0, 0.0, c4z + 180.0)
+	var h_orig: float = TerrainField.sample_height(tf_pt.x, tf_pt.z)
+	TerrainField.sculpt(tf_pt, 48.0, "raise", 4.5)
+	var h_sculpt: float = TerrainField.sample_height(tf_pt.x, tf_pt.z)
+	var saved_s4 := sim_s4.to_dict()
+	TerrainField.reset_edits()
+	var sim_s4_rt := CitySimulation.new()
+	sim_s4_rt.load_dict(saved_s4)
+	var h_rt: float = TerrainField.sample_height(tf_pt.x, tf_pt.z)
+	var terrain_rt_ok: bool = (h_sculpt > h_orig + 1.0) and absf(h_rt - h_sculpt) < 0.25
+	TerrainField.reset_edits()
+	# Monotonic pedestrian IDs across respawns
+	var rend_p := CityRenderer.new()
+	rend_p.ped_cap = 30
+	rend_p.respawn_pedestrians(sim_tr.roads)
+	var max_p1 := 0
+	for pd in rend_p._peds:
+		max_p1 = maxi(max_p1, int(pd["id"]))
+	rend_p.respawn_pedestrians(sim_tr.roads)
+	var min_p2 := 99999999
+	for pd in rend_p._peds:
+		min_p2 = mini(min_p2, int(pd["id"]))
+	rend_p.free()
+	var ped_mono_ok: bool = max_p1 > 0 and min_p2 > max_p1
+	check("sim.v129_large_click_oneway_split_uhi_terrain_ped_ids",
+		big_hit_ok and ow_split_ok and wat_out_ok and uhi_park_ok and terrain_rt_ok and ped_mono_ok,
+		"big=%s ow=%s wat=%.0f->%.0f uhi=%.1f->%.1f tf=%.1f/%.1f ped=%d<%d" % [
+			str(big_hit_ok), str(ow_split_ok), wat_on, wat_off, uhi_pre, uhi_post, h_sculpt, h_rt, max_p1, min_p2])
+
+
 
 
 

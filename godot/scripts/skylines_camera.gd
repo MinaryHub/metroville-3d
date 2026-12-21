@@ -68,16 +68,22 @@ static func min_pitch_for(dist: float) -> float:
 
 func _zoom_at(screen_pos: Vector2, factor: float) -> void:
 	var new_dist := clampf(distance * factor, MIN_DIST, MAX_DIST)
-	# Move the pivot toward the point under the cursor (zoom-to-cursor)
+	# Move the pivot toward the point under the cursor (zoom-to-cursor), clamped to prevent horizon flings
 	var from := project_ray_origin(screen_pos)
 	var dir := project_ray_normal(screen_pos)
-	var plane := Plane(Vector3.UP, target.y)
-	var hit = plane.intersects_ray(from, dir)
-	if hit != null:
-		var k := 1.0 - new_dist / distance
-		var shift: Vector3 = (hit - target) * k
-		shift.y = 0.0
-		target += shift
+	if dir.y < -0.04:
+		var plane := Plane(Vector3.UP, target.y)
+		var hit = plane.intersects_ray(from, dir)
+		if hit != null:
+			var k := 1.0 - new_dist / maxf(1.0, distance)
+			var shift: Vector3 = (hit - target) * k
+			shift.y = 0.0
+			var max_shift: float = maxf(distance * 0.85, 80.0)
+			if shift.length() > max_shift:
+				shift = shift.normalized() * max_shift
+			target += shift
+			target.x = clampf(target.x, 180.0, TerrainField.WORLD_SIZE - 180.0)
+			target.z = clampf(target.z, 180.0, TerrainField.WORLD_SIZE - 180.0)
 	distance = new_dist
 
 func _notification(what: int) -> void:

@@ -456,6 +456,7 @@ func split_segment(seg_id: int, t: float, created: Array = []) -> Dictionary:
 	var bridge: bool = seg["is_bridge"]
 	var elev: int = int(seg.get("elev", 0))
 	var regional: bool = seg.get("regional", false)
+	var oneway: int = int(seg.get("oneway", 0))
 	remove_segment(seg_id)
 	# remove_segment may erase endpoint nodes if they become empty — re-add them if needed
 	if not nodes.has(na["id"]):
@@ -471,6 +472,12 @@ func split_segment(seg_id: int, t: float, created: Array = []) -> Dictionary:
 	if regional:
 		s1["regional"] = true
 		s2["regional"] = true
+	if oneway != 0:
+		s1["oneway"] = oneway
+		s2["oneway"] = oneway
+	else:
+		s1.erase("oneway")
+		s2.erase("oneway")
 	created.append(s1["id"])
 	created.append(s2["id"])
 	return nm
@@ -582,6 +589,8 @@ func _resolve_endpoint(pos: Vector3, snap_node: float, snap_seg: float, created:
 func build_road(start_pos: Vector3, end_pos: Vector3, road_type: int, curve_mid = null, elev: int = 0) -> Dictionary:
 	var created: Array = []
 	var before := segments.keys()
+	if Vector2(start_pos.x - end_pos.x, start_pos.z - end_pos.z).length() < MIN_PIECE_LEN * 0.5:
+		return _diff(before, created)
 	var snap_seg: float = half_total_width(road_type) + 3.0
 	var n_start := _resolve_endpoint(start_pos, 10.0, snap_seg, created, elev)
 	var n_end := _resolve_endpoint(end_pos, 10.0, snap_seg, created, elev)

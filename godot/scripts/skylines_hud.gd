@@ -19,6 +19,7 @@ signal real_city_requested(id: String)
 signal quality_changed(level: int)
 signal save_requested(slot: String)
 signal load_requested(slot: String)
+signal delete_save_requested(slot: String)
 signal map_mode_toggled
 signal scenario_requested(id: String)
 signal tutorial_requested
@@ -332,6 +333,21 @@ var _transit_scroll: ScrollContainer
 var _sim_scroll: ScrollContainer
 var _toast_cc: CenterContainer
 var _resp_vp: Vector2 = Vector2.ZERO
+var _btn_view: Button
+var _status_badge_cc: CenterContainer
+var _pause_badge: Button
+var _iv_badge: Button
+var _is_paused: bool = false
+var _confirm_modal: PanelContainer
+var _confirm_title: Label
+var _confirm_body: Label
+var _confirm_ok: Button
+var _confirm_cb: Callable = Callable()
+var _menu_tab_btns: Array[Button] = []
+var _menu_tabs: Array[Control] = []
+var _menu_tab_idx: int = 0
+var _slot_load_btns: Dictionary = {}
+var _slot_del_btns: Dictionary = {}
 
 func setup(sim: CitySimulation) -> void:
 	_sim = sim
@@ -351,6 +367,54 @@ func begin_external_tool(mode: String, sub_id: String = "") -> void:
 	set_touch_pan_mode(false)
 	_sync_touch_bar()
 
+func toggle_view_preset() -> void:
+	if _btn_view == null:
+		return
+	var sat: bool = not bool(_btn_view.get_meta("sat", false))
+	_btn_view.set_meta("sat", sat)
+	view_preset_requested.emit("satellite" if sat else "downtown")
+
+func ask_confirm(title: String, body: String, confirm_text: String, cb: Callable, danger: bool = true) -> void:
+	if _confirm_modal == null:
+		if cb.is_valid():
+			cb.call()
+		return
+	_confirm_title.text = title
+	_confirm_body.text = body
+	_confirm_ok.text = confirm_text
+	_style_btn(_confirm_ok, Color(0.72, 0.18, 0.20) if danger else ACCENT, 8)
+	_confirm_cb = cb
+	_confirm_modal.visible = true
+	var vp: Vector2 = get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(1280.0, 720.0)
+	_fit_responsive_panels(vp)
+	_fit_panel(_confirm_modal, vp)
+
+func close_confirm() -> bool:
+	if _confirm_modal != null and _confirm_modal.visible:
+		_confirm_modal.visible = false
+		_confirm_cb = Callable()
+		return true
+	return false
+
+func _sync_status_badges() -> void:
+	if _pause_badge != null:
+		_pause_badge.visible = _is_paused
+	if _iv_badge != null:
+		var iv_show: bool = _active_iv != "none" and (_iv_panel == null or not _iv_panel.visible)
+		_iv_badge.visible = iv_show
+		if iv_show:
+			var iv_nm: String = _active_iv
+			for it in INFOVIEWS:
+				if str(it[0]) == _active_iv:
+					iv_nm = str(it[1])
+					break
+			_iv_badge.text = "정보 뷰: %s · [끄기]" % iv_nm
+	if _toast_cc != null:
+		var any_b: bool = (_pause_badge != null and _pause_badge.visible) or (_iv_badge != null and _iv_badge.visible)
+		var top_y: float = 98.0 if any_b else 62.0
+		_toast_cc.offset_top = top_y
+		_toast_cc.offset_bottom = top_y
+
 func is_pointer_over_ui(pos: Vector2) -> bool:
 	for d in _ui_dialogs:
 		if is_instance_valid(d) and d.visible:
@@ -368,6 +432,8 @@ func set_speed_highlight(mult: float) -> void:
 	var vals := [0.0, 1.0, 2.5, 5.0]
 	for i in range(_spd_buttons.size()):
 		_style_btn(_spd_buttons[i], ACCENT if is_equal_approx(vals[i], mult) else BTN_BG)
+	_is_paused = mult <= 0.001
+	_sync_status_badges()
 
 func show_tooltip(text: String, at: Vector2) -> void:
 	if text.is_empty():
@@ -668,7 +734,7 @@ func _reg(p: Control) -> Control:
 	return p
 
 func _has_blocking_panel_open() -> bool:
-	for other in [_econ_panel, _stats_panel, _policy_panel, _transit_panel, _menu_panel, _backup_modal, _ms_popup, _result_panel, _sim_panel, _insp]:
+	for other in [_econ_panel, _stats_panel, _policy_panel, _transit_panel, _menu_panel, _backup_modal, _ms_popup, _result_panel, _sim_panel, _insp, _confirm_modal]:
 		if other != null and other.visible:
 			return true
 	for sp in _side_panels:
@@ -832,6 +898,7 @@ func _fit_responsive_panels(vp: Vector2) -> void:
 		[_transit_panel, 700.0, 500.0],
 		[_ms_popup, 540.0, 450.0],
 		[_backup_modal, 560.0, 510.0],
+		[_confirm_modal, 420.0, 200.0],
 	]
 	for spec in modal_specs:
 		var mp: PanelContainer = spec[0]
@@ -844,7 +911,7 @@ func _fit_responsive_panels(vp: Vector2) -> void:
 			mp.offset_bottom = h * 0.5
 	var side_h: float = maxf(200.0, vp.y - 64.0 - 108.0)
 	if _menu_scroll != null:
-		_menu_scroll.custom_minimum_size.y = minf(540.0, maxf(140.0, side_h - 32.0))
+		_menu_scroll.custom_minimum_size.y = minf(480.0, maxf(140.0, side_h - 82.0))
 		if _menu_panel != null:
 			_menu_panel.reset_size()
 	if _dist_panel != null:
@@ -947,6 +1014,8 @@ func _build_ui() -> void:
 	_build_sim_panel()
 	_build_inspector()
 	_build_touch_bar()
+	_build_status_badges()
+	_build_confirm_modal()
 
 	_tooltip = _panel(Color(0.04, 0.07, 0.11, 0.95), 6, 7)
 	_tooltip.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -968,6 +1037,84 @@ func _build_ui() -> void:
 	_toast_box.alignment = BoxContainer.ALIGNMENT_BEGIN
 	_toast_box.add_theme_constant_override("separation", 6)
 	_toast_cc.add_child(_toast_box)
+
+func _build_status_badges() -> void:
+	_status_badge_cc = CenterContainer.new()
+	_status_badge_cc.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	_status_badge_cc.offset_top = 60; _status_badge_cc.offset_bottom = 60
+	_status_badge_cc.grow_vertical = Control.GROW_DIRECTION_END
+	_status_badge_cc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status_badge_cc.z_index = 42
+	_root.add_child(_status_badge_cc)
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 8)
+	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_status_badge_cc.add_child(hb)
+	_pause_badge = Button.new()
+	_pause_badge.text = "일시정지 중 · 클릭 또는 Space로 재개"
+	_pause_badge.custom_minimum_size = Vector2(0, 28)
+	_pause_badge.focus_mode = Control.FOCUS_NONE
+	_pause_badge.add_theme_font_size_override("font_size", 12)
+	_style_btn(_pause_badge, Color(0.62, 0.36, 0.06, 0.96), 14)
+	_pause_badge.pressed.connect(func(): ui_clicked.emit(); speed_changed.emit(1.0))
+	_pause_badge.visible = false
+	hb.add_child(_reg(_pause_badge))
+	_iv_badge = Button.new()
+	_iv_badge.text = "정보 뷰 · [끄기]"
+	_iv_badge.custom_minimum_size = Vector2(0, 28)
+	_iv_badge.focus_mode = Control.FOCUS_NONE
+	_iv_badge.add_theme_font_size_override("font_size", 12)
+	_style_btn(_iv_badge, Color(0.06, 0.42, 0.62, 0.96), 14)
+	_iv_badge.pressed.connect(func(): ui_clicked.emit(); set_active_infoview("none"); infoview_changed.emit("none"))
+	_iv_badge.visible = false
+	hb.add_child(_reg(_iv_badge))
+
+func _build_confirm_modal() -> void:
+	_confirm_modal = _panel(Color(0.05, 0.08, 0.14, 0.98), 14, 16)
+	var csb := _confirm_modal.get_theme_stylebox("panel").duplicate() as StyleBoxFlat
+	csb.border_color = Color(0.95, 0.56, 0.32, 0.72)
+	csb.set_border_width_all(2)
+	_confirm_modal.add_theme_stylebox_override("panel", csb)
+	_confirm_modal.set_anchors_preset(Control.PRESET_CENTER)
+	_confirm_modal.offset_left = -210; _confirm_modal.offset_right = 210; _confirm_modal.offset_top = -100; _confirm_modal.offset_bottom = 100
+	_confirm_modal.z_index = 50
+	_confirm_modal.visible = false
+	_root.add_child(_reg(_confirm_modal))
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 10)
+	_confirm_modal.add_child(vb)
+	_confirm_title = _label("확인", 16, Color(1.0, 0.86, 0.52))
+	vb.add_child(_confirm_title)
+	_confirm_body = _label("", 13, Color(0.90, 0.94, 0.98))
+	_confirm_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_confirm_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_confirm_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vb.add_child(_confirm_body)
+	var brow := HBoxContainer.new()
+	brow.add_theme_constant_override("separation", 8)
+	brow.alignment = BoxContainer.ALIGNMENT_END
+	vb.add_child(brow)
+	var b_no := Button.new()
+	b_no.text = "취소"
+	b_no.custom_minimum_size = Vector2(96, 34)
+	b_no.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_no, BTN_BG, 8)
+	b_no.pressed.connect(func(): ui_clicked.emit(); close_confirm())
+	brow.add_child(b_no)
+	_confirm_ok = Button.new()
+	_confirm_ok.text = "확인"
+	_confirm_ok.custom_minimum_size = Vector2(110, 34)
+	_confirm_ok.focus_mode = Control.FOCUS_NONE
+	_style_btn(_confirm_ok, Color(0.72, 0.18, 0.20), 8)
+	_confirm_ok.pressed.connect(func():
+		ui_clicked.emit()
+		var cb: Callable = _confirm_cb
+		_confirm_modal.visible = false
+		_confirm_cb = Callable()
+		if cb.is_valid():
+			cb.call()
+	)
+	brow.add_child(_confirm_ok)
 
 func _build_top_left() -> void:
 	var hb := HBoxContainer.new()
@@ -1058,13 +1205,9 @@ func _build_top_right() -> void:
 	_btn_light = _icon_btn("sun", Vector2(44, 44), "조명: 주간 (L)")
 	_btn_light.pressed.connect(func(): lighting_cycled.emit())
 	hb.add_child(_btn_light)
-	var b_view := _icon_btn("view", Vector2(44, 44), "광역 뷰 / 도심 뷰 (V)")
-	b_view.pressed.connect(func():
-		var sat: bool = not b_view.get_meta("sat", false)
-		b_view.set_meta("sat", sat)
-		view_preset_requested.emit("satellite" if sat else "downtown")
-	)
-	hb.add_child(b_view)
+	_btn_view = _icon_btn("view", Vector2(44, 44), "광역 뷰 / 도심 뷰 (V)")
+	_btn_view.pressed.connect(toggle_view_preset)
+	hb.add_child(_btn_view)
 	var b_menu := _icon_btn("menu", Vector2(44, 44), "메뉴")
 	b_menu.pressed.connect(func(): _toggle_panel(_menu_panel))
 	hb.add_child(b_menu)
@@ -1816,6 +1959,7 @@ func set_active_infoview(key: String) -> void:
 	for k in _iv_buttons.keys():
 		_style_btn(_iv_buttons[k], ACCENT if k == key else BTN_BG)
 	_iv_legend.text = INFO_LEGEND.get(key, "")
+	_sync_status_badges()
 
 # ---------------------------------------------------------------------------
 # Economy
@@ -2300,54 +2444,106 @@ func _refresh_milestones() -> void:
 func _build_menu_panel() -> void:
 	_menu_panel = _panel()
 	_menu_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	_menu_panel.offset_left = -380; _menu_panel.offset_right = -14; _menu_panel.offset_top = 64
+	_menu_panel.offset_left = -388; _menu_panel.offset_right = -14; _menu_panel.offset_top = 64
 	_menu_panel.visible = false
 	_root.add_child(_reg(_menu_panel))
+	var root_vb := VBoxContainer.new()
+	root_vb.add_theme_constant_override("separation", 6)
+	_menu_panel.add_child(root_vb)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 6)
+	root_vb.add_child(head)
+	var mt := _label("메뉴", 15, Color(0.70, 0.88, 1.0))
+	mt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(mt)
+	var mx := _icon_btn("bulldoze", Vector2(26, 26), "닫기", Color(0.5, 0.16, 0.18))
+	mx.pressed.connect(func(): _menu_panel.visible = false)
+	head.add_child(mx)
+
+	# 3 clean tabs so saves, templates, and settings are each 1 click away
+	var th := HBoxContainer.new()
+	th.add_theme_constant_override("separation", 4)
+	root_vb.add_child(th)
+	_menu_tab_btns.clear()
+	_menu_tabs.clear()
+	var tab_titles := ["도시 · 시작", "저장 · 백업", "설정 · 조작"]
+	for ti in range(tab_titles.size()):
+		var tb := Button.new()
+		tb.text = tab_titles[ti]
+		tb.custom_minimum_size = Vector2(0, 30)
+		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tb.focus_mode = Control.FOCUS_NONE
+		tb.add_theme_font_size_override("font_size", 12)
+		_style_btn(tb, ACCENT if ti == 0 else BTN_BG, 6)
+		var idx: int = ti
+		tb.pressed.connect(func(): ui_clicked.emit(); select_menu_tab(idx))
+		th.add_child(tb)
+		_menu_tab_btns.append(tb)
+
 	var sc := ScrollContainer.new()
 	_menu_scroll = sc
 	sc.scroll_deadzone = 12
-	sc.custom_minimum_size = Vector2(350, 540)
+	sc.custom_minimum_size = Vector2(356, 480)
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_menu_panel.add_child(sc)
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 6)
-	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vb.custom_minimum_size.x = 330
-	sc.add_child(vb)
-	vb.add_child(_label("메뉴", 14, Color(0.70, 0.88, 1.0)))
+	root_vb.add_child(sc)
+	var holder := VBoxContainer.new()
+	holder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	holder.custom_minimum_size.x = 336
+	sc.add_child(holder)
+
+	var tab_city := VBoxContainer.new(); tab_city.add_theme_constant_override("separation", 6); tab_city.size_flags_horizontal = Control.SIZE_EXPAND_FILL; holder.add_child(tab_city)
+	var tab_save := VBoxContainer.new(); tab_save.add_theme_constant_override("separation", 6); tab_save.size_flags_horizontal = Control.SIZE_EXPAND_FILL; tab_save.visible = false; holder.add_child(tab_save)
+	var tab_set := VBoxContainer.new(); tab_set.add_theme_constant_override("separation", 6); tab_set.size_flags_horizontal = Control.SIZE_EXPAND_FILL; tab_set.visible = false; holder.add_child(tab_set)
+	_menu_tabs = [tab_city, tab_save, tab_set]
+
+	# --- Tab 0: 도시 · 시작 ---
 	var b_new := Button.new(); b_new.text = "새 도시 시작 (빈 땅 · ₩60,000)"; b_new.custom_minimum_size = Vector2(220, 36); b_new.focus_mode = Control.FOCUS_NONE
 	_style_btn(b_new, Color(0.08, 0.40, 0.30))
-	b_new.pressed.connect(func(): _menu_panel.visible = false; new_city_requested.emit())
-	vb.add_child(b_new)
+	b_new.pressed.connect(func():
+		_menu_panel.visible = false
+		ask_confirm("새 도시 시작", "현재 도시의 저장하지 않은 변경 사항은 사라집니다.\n빈 땅에서 새 도시를 시작할까요?", "새 도시 시작", func(): new_city_requested.emit())
+	)
+	tab_city.add_child(b_new)
 	var b_demo := Button.new(); b_demo.text = "예시 도시 불러오기"; b_demo.custom_minimum_size = Vector2(220, 36); b_demo.focus_mode = Control.FOCUS_NONE
 	_style_btn(b_demo, BTN_BG)
-	b_demo.pressed.connect(func(): _menu_panel.visible = false; demo_requested.emit())
-	vb.add_child(b_demo)
-	# real cities: only show visible/custom entries (built-in examples hidden from menu)
+	b_demo.pressed.connect(func():
+		_menu_panel.visible = false
+		ask_confirm("예시 도시 불러오기", "현재 도시의 저장하지 않은 변경 사항은 사라집니다.\n예시 도시를 불러올까요?", "불러오기", func(): demo_requested.emit(), false)
+	)
+	tab_city.add_child(b_demo)
 	var all_rc := RealCities.menu_cities()
 	for rid in all_rc.keys():
 		var rc: Dictionary = all_rc[rid]
-		var b_rc := Button.new(); b_rc.text = str(rc["menu"]); b_rc.custom_minimum_size = Vector2(220, 36); b_rc.focus_mode = Control.FOCUS_NONE
+		var r_id: String = str(rid)
+		var r_name: String = str(rc["menu"])
+		var b_rc := Button.new(); b_rc.text = r_name; b_rc.custom_minimum_size = Vector2(220, 36); b_rc.focus_mode = Control.FOCUS_NONE
 		b_rc.tooltip_text = str(rc["tip"])
 		_style_btn(b_rc, Color(0.10, 0.30, 0.48))
-		b_rc.pressed.connect(func(): _menu_panel.visible = false; real_city_requested.emit(rid))
-		vb.add_child(b_rc)
-	vb.add_child(_label("지형 템플릿으로 새 도시 시작", 12, Color(0.70, 0.88, 1.0)))
+		b_rc.pressed.connect(func():
+			_menu_panel.visible = false
+			ask_confirm("도시 불러오기", "'%s' 지도를 불러오면 현재 도시의 저장하지 않은 변경 사항은 사라집니다." % r_name, "불러오기", func(): real_city_requested.emit(r_id), false)
+		)
+		tab_city.add_child(b_rc)
+	tab_city.add_child(_label("지형 템플릿으로 새 도시 시작", 12, Color(0.70, 0.88, 1.0)))
 	var tpl_grid := GridContainer.new()
 	tpl_grid.columns = 2
 	tpl_grid.add_theme_constant_override("h_separation", 5)
 	tpl_grid.add_theme_constant_override("v_separation", 5)
-	vb.add_child(tpl_grid)
+	tab_city.add_child(tpl_grid)
 	for tpl in TerrainField.TEMPLATES:
 		var bt := Button.new()
-		bt.text = str(tpl["name"])
+		var tname: String = str(tpl["name"])
+		bt.text = tname
 		bt.tooltip_text = str(tpl["tip"])
 		bt.custom_minimum_size = Vector2(158, 30)
 		bt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		bt.focus_mode = Control.FOCUS_NONE
 		var tid: String = str(tpl["id"])
 		_style_btn(bt, Color(0.12, 0.34, 0.38) if tid == TerrainField.map_id else Color(0.12, 0.22, 0.34))
-		bt.pressed.connect(func(): _menu_panel.visible = false; template_map_requested.emit(tid))
+		bt.pressed.connect(func():
+			_menu_panel.visible = false
+			ask_confirm("지형 변경 · 새 도시", "'%s' 지형으로 새 도시를 시작할까요?\n현재 도시의 저장하지 않은 변경 사항은 사라집니다." % tname, "시작", func(): template_map_requested.emit(tid))
+		)
 		tpl_grid.add_child(bt)
 	var b_imp := Button.new(); b_imp.text = "인앱 지도 가져오기 (높이맵 PNG · GeoJSON)"; b_imp.custom_minimum_size = Vector2(220, 32); b_imp.focus_mode = Control.FOCUS_NONE
 	b_imp.tooltip_text = "회색조 높이맵 PNG로 커스텀 지형을 생성하거나, GeoJSON 도로·지구 파일을 현재 도시에 바로 불러옵니다."
@@ -2356,52 +2552,76 @@ func _build_menu_panel() -> void:
 		_menu_panel.visible = false
 		_open_map_import_dialog()
 	)
-	vb.add_child(b_imp)
+	tab_city.add_child(b_imp)
 	var b_tut := Button.new(); b_tut.text = "튜토리얼 시작 (처음 하는 분께 추천)"; b_tut.custom_minimum_size = Vector2(220, 36); b_tut.focus_mode = Control.FOCUS_NONE
 	_style_btn(b_tut, Color(0.40, 0.30, 0.06))
 	b_tut.pressed.connect(func(): _menu_panel.visible = false; tutorial_requested.emit())
-	vb.add_child(b_tut)
-	vb.add_child(_label("시나리오", 12, Color(0.70, 0.88, 1.0)))
+	tab_city.add_child(b_tut)
+	tab_city.add_child(_label("시나리오", 12, Color(0.70, 0.88, 1.0)))
 	for scd in CitySimulation.SCENARIOS:
 		var bsc := Button.new()
-		bsc.text = "%s (%d개월)" % [scd["name"], int(scd["days"]) / CitySimulation.DAYS_PER_MONTH]
+		var sname: String = str(scd["name"])
+		bsc.text = "%s (%d개월)" % [sname, int(scd["days"]) / CitySimulation.DAYS_PER_MONTH]
 		bsc.tooltip_text = scd["brief"]
 		bsc.custom_minimum_size = Vector2(220, 32)
 		bsc.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		bsc.focus_mode = Control.FOCUS_NONE
 		_style_btn(bsc, Color(0.12, 0.22, 0.34))
 		var sid: String = scd["id"]
-		bsc.pressed.connect(func(): _menu_panel.visible = false; scenario_requested.emit(sid))
-		vb.add_child(bsc)
-	vb.add_child(_label("저장 · 불러오기 (F5 빠른 저장 · F9 빠른 열기)", 12, Color(0.70, 0.88, 1.0)))
+		bsc.pressed.connect(func():
+			_menu_panel.visible = false
+			ask_confirm("시나리오 시작", "'%s' 시나리오를 시작할까요?\n현재 도시의 저장하지 않은 변경 사항은 사라집니다." % sname, "시나리오 시작", func(): scenario_requested.emit(sid), false)
+		)
+		tab_city.add_child(bsc)
+
+	# --- Tab 1: 저장 · 백업 ---
+	tab_save.add_child(_label("저장 · 불러오기 (F5 빠른 저장 · F9 빠른 열기)", 12, Color(0.70, 0.88, 1.0)))
+	_slot_labels.clear()
+	_slot_load_btns.clear()
+	_slot_del_btns.clear()
 	for slot in SaveSystem.SLOTS + [SaveSystem.QUICK, SaveSystem.AUTO]:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 4)
-		vb.add_child(row)
+		tab_save.add_child(row)
 		var lab := _label("", 11, TEXT_DIM)
-		lab.custom_minimum_size = Vector2(220, 0)
 		lab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		lab.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		row.add_child(lab)
 		_slot_labels[slot] = lab
 		var sl: String = slot
 		if slot in SaveSystem.SLOTS:
-			var bs := Button.new(); bs.text = "저장"; bs.custom_minimum_size = Vector2(46, 28); bs.focus_mode = Control.FOCUS_NONE
+			var bs := Button.new(); bs.text = "저장"; bs.custom_minimum_size = Vector2(44, 28); bs.focus_mode = Control.FOCUS_NONE
 			_style_btn(bs, Color(0.08, 0.40, 0.30))
-			bs.pressed.connect(func(): save_requested.emit(sl))
+			bs.pressed.connect(func():
+				var cur_info := SaveSystem.info(sl)
+				if not cur_info.is_empty():
+					ask_confirm("세이브 덮어쓰기", "기존 저장 데이터('%s' · 인구 %s명)를 현재 도시로 덮어쓸까요?" % [str(cur_info.get("city", "?")), _fmt_num(int(cur_info.get("population", 0)))], "덮어쓰기", func(): save_requested.emit(sl))
+				else:
+					save_requested.emit(sl)
+			)
 			row.add_child(bs)
-		var bl := Button.new(); bl.text = "열기"; bl.custom_minimum_size = Vector2(46, 28); bl.focus_mode = Control.FOCUS_NONE
+		var bl := Button.new(); bl.text = "열기"; bl.custom_minimum_size = Vector2(44, 28); bl.focus_mode = Control.FOCUS_NONE
 		_style_btn(bl, BTN_BG)
 		bl.pressed.connect(func(): load_requested.emit(sl))
 		row.add_child(bl)
-	vb.add_child(_label("세이브 백업 · 복원 (재설치 · 기기 이동 대비)", 12, Color(0.70, 0.88, 1.0)))
+		_slot_load_btns[slot] = bl
+		var bd := Button.new(); bd.text = "삭제"; bd.custom_minimum_size = Vector2(42, 28); bd.focus_mode = Control.FOCUS_NONE
+		_style_btn(bd, Color(0.54, 0.16, 0.18))
+		bd.pressed.connect(func():
+			var cur_info := SaveSystem.info(sl)
+			var city_s: String = str(cur_info.get("city", sl))
+			ask_confirm("세이브 슬롯 삭제", "'%s' 저장 데이터를 삭제할까요?\n삭제된 파일은 복구할 수 없습니다." % city_s, "삭제", func(): delete_save_requested.emit(sl))
+		)
+		row.add_child(bd)
+		_slot_del_btns[slot] = bd
+	tab_save.add_child(_label("세이브 백업 · 복원 (재설치 · 기기 이동 대비)", 12, Color(0.70, 0.88, 1.0)))
 	var bhint := _label("현재 도시를 외부 파일(.mvsave)이나 백업 코드로 보관·복원합니다.", 11, TEXT_DIM)
 	bhint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	bhint.custom_minimum_size.x = 320
-	vb.add_child(bhint)
+	bhint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tab_save.add_child(bhint)
 	var b_row1 := HBoxContainer.new()
 	b_row1.add_theme_constant_override("separation", 6)
-	vb.add_child(b_row1)
+	tab_save.add_child(b_row1)
 	var b_exp_f := Button.new(); b_exp_f.text = "파일 내보내기"; b_exp_f.custom_minimum_size = Vector2(0, 32)
 	b_exp_f.size_flags_horizontal = Control.SIZE_EXPAND_FILL; b_exp_f.focus_mode = Control.FOCUS_NONE
 	_style_btn(b_exp_f, Color(0.10, 0.36, 0.54))
@@ -2414,7 +2634,7 @@ func _build_menu_panel() -> void:
 	b_row1.add_child(b_imp_f)
 	var b_row2 := HBoxContainer.new()
 	b_row2.add_theme_constant_override("separation", 6)
-	vb.add_child(b_row2)
+	tab_save.add_child(b_row2)
 	var b_exp_c := Button.new(); b_exp_c.text = "백업 코드 복사"; b_exp_c.custom_minimum_size = Vector2(0, 32)
 	b_exp_c.size_flags_horizontal = Control.SIZE_EXPAND_FILL; b_exp_c.focus_mode = Control.FOCUS_NONE
 	_style_btn(b_exp_c, Color(0.08, 0.40, 0.30))
@@ -2425,39 +2645,43 @@ func _build_menu_panel() -> void:
 	_style_btn(b_imp_c, Color(0.22, 0.28, 0.42))
 	b_imp_c.pressed.connect(func(): _menu_panel.visible = false; show_backup_modal())
 	b_row2.add_child(b_imp_c)
-	vb.add_child(_label("그래픽 품질 (낮음: 대규모 도시 최적화 · 그림자 끄기)" if _touch_ui else "그래픽 품질 (최고: SDFGI 전역 조명)", 12, Color(0.70, 0.88, 1.0)))
+
+	# --- Tab 2: 설정 · 조작 ---
+	tab_set.add_child(_label("그래픽 품질 (낮음: 대규모 도시 최적화 · 그림자 끄기)" if _touch_ui else "그래픽 품질 (최고: SDFGI 전역 조명)", 12, Color(0.70, 0.88, 1.0)))
 	var qh := HBoxContainer.new()
 	qh.add_theme_constant_override("separation", 4)
-	vb.add_child(qh)
+	tab_set.add_child(qh)
 	for qi in range(4):
 		var qb := Button.new()
 		qb.text = ["낮음", "중간", "높음", "최고"][qi]
 		qb.custom_minimum_size = Vector2(52, 30)
+		qb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		qb.focus_mode = Control.FOCUS_NONE
 		_style_btn(qb, BTN_BG)
 		var lv := qi
 		qb.pressed.connect(func(): quality_changed.emit(lv))
 		qh.add_child(qb)
 		_quality_buttons.append(qb)
-	vb.add_child(_label("화면 UI 크기 (휴대폰은 화면 밀도에 맞춰 자동 확대)", 12, Color(0.70, 0.88, 1.0)))
+	tab_set.add_child(_label("화면 UI 크기 (휴대폰은 화면 밀도에 맞춰 자동 확대)", 12, Color(0.70, 0.88, 1.0)))
 	var uh := HBoxContainer.new()
 	uh.add_theme_constant_override("separation", 4)
-	vb.add_child(uh)
+	tab_set.add_child(uh)
 	for ui_i in range(4):
 		var ub := Button.new()
 		ub.text = ["작게", "보통", "크게", "아주 크게"][ui_i]
 		ub.custom_minimum_size = Vector2(52, 30)
+		ub.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		ub.focus_mode = Control.FOCUS_NONE
 		_style_btn(ub, BTN_BG)
 		var ui_lv := ui_i
 		ub.pressed.connect(func(): ui_size_changed.emit(ui_lv))
 		uh.add_child(ub)
 		_ui_size_buttons.append(ub)
-	vb.add_child(_label("소리 (효과음 · 도시 환경음)", 12, Color(0.70, 0.88, 1.0)))
+	tab_set.add_child(_label("소리 (효과음 · 도시 환경음)", 12, Color(0.70, 0.88, 1.0)))
 	for pair in [["master", "전체"], ["sfx", "효과음"], ["ambience", "환경음"]]:
 		var ah := HBoxContainer.new()
 		ah.add_theme_constant_override("separation", 6)
-		vb.add_child(ah)
+		tab_set.add_child(ah)
 		var al := _label(pair[1], 12, TEXT_DIM)
 		al.custom_minimum_size.x = 52
 		ah.add_child(al)
@@ -2486,27 +2710,50 @@ func _build_menu_panel() -> void:
 		if audio != null and not _budget_sync:
 			audio.set_muted(on)
 	)
-	vb.add_child(_audio_mute)
+	tab_set.add_child(_audio_mute)
 	var ver := _label("Metroville 3D %s · 세이브 포맷 %d · 지형 v%d" % [GameVersion.display(), GameVersion.SAVE_FORMAT, TerrainField.TERRAIN_VERSION], 11, Color(0.5, 0.6, 0.7))
 	ver.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	ver.custom_minimum_size.x = 320
-	vb.add_child(ver)
-	var help := _label("팁: 지도(M)에서 1km 토지를 매입해 도시를 넓힐 수 있습니다. 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.\n\n조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도 · Ctrl+Z 실행 취소\n· B 철거 · I 정보뷰 · R 회전 · F1~F4 예산·등급·통계·노선\n· 차량·도로 클릭: 경로 보기·차량 추적 · Esc: 취소\n\n터치 (휴대폰·태블릿)\n· 한 손가락 드래그: 이동 (도구 선택 시 드래그 칠하기·사각형 지정)\n· 우측 [이동] 버튼: 도구 유지한 채 카메라 이동/작업 즉시 전환\n· 우측 ✓ / ↻ / 높이 버튼: 건물·도로 미리보기 확정·회전·고가/터널\n· 두 손가락 벌리기/모으기: 확대·축소 · 함께 끌기: 회전·기울기\n· 오른쪽 ✕ 버튼 / 뒤로 가기: 도구·창 닫기", 12, TEXT_DIM)
+	ver.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tab_set.add_child(ver)
+	var help := _label("팁: 지도(M)에서 1km 토지를 매입해 도시를 넓힐 수 있습니다. 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.\n\n조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도 · Ctrl+Z 실행 취소\n· B 철거 · I 정보뷰 · R 회전 · V 광역/도심 뷰 · F1~F4 예산·등급·통계·노선\n· 차량·도로·시민 클릭: 경로 보기·추적 · Esc: 취소\n\n터치 (휴대폰·태블릿)\n· 한 손가락 드래그: 이동 (도구 선택 시 드래그 칠하기·사각형 지정)\n· 우측 [이동] 버튼: 도구 유지한 채 카메라 이동/작업 즉시 전환\n· 우측 ✓ / ↻ / 높이 버튼: 건물·도로 미리보기 확정·회전·고가/터널\n· 두 손가락 벌리기/모으기: 확대·축소 · 함께 끌기: 회전·기울기\n· 오른쪽 ✕ 버튼 / 뒤로 가기: 도구·창 닫기", 12, TEXT_DIM)
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	help.custom_minimum_size.x = 320
-	vb.add_child(help)
+	help.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tab_set.add_child(help)
+
+func select_menu_tab(idx: int) -> void:
+	_menu_tab_idx = clampi(idx, 0, maxi(0, _menu_tabs.size() - 1))
+	for i in range(_menu_tabs.size()):
+		_menu_tabs[i].visible = (i == _menu_tab_idx)
+	for i in range(_menu_tab_btns.size()):
+		_style_btn(_menu_tab_btns[i], ACCENT if i == _menu_tab_idx else BTN_BG, 6)
+	if _menu_scroll != null:
+		_menu_scroll.scroll_vertical = 0
+	if _menu_tab_idx == 1:
+		refresh_save_slots()
 
 func refresh_save_slots() -> void:
 	var names := {"slot1": "슬롯 1", "slot2": "슬롯 2", "slot3": "슬롯 3", "quick": "빠른 저장", "autosave": "자동 저장"}
+	var tpl_names := {}
+	for tpl in TerrainField.TEMPLATES:
+		tpl_names[str(tpl["id"])] = str(tpl["name"])
 	for slot in _slot_labels.keys():
 		var info := SaveSystem.info(slot)
 		var lab: Label = _slot_labels[slot]
-		if info.is_empty():
+		var has_data: bool = not info.is_empty()
+		if not has_data:
 			lab.text = "%s: 비어 있음" % names[slot]
 		else:
 			var dt := Time.get_datetime_dict_from_unix_time(int(info["saved_at"]) + 9 * 3600)
-			lab.text = "%s: %s · 인구 %s · %d일차\n  v%s · %02d/%02d %02d:%02d" % [names[slot], info.get("city", "?"), _fmt_num(int(info.get("population", 0))),
-				int(info.get("day", 0)), info.get("version", "?"), dt["month"], dt["day"], dt["hour"], dt["minute"]]
+			var mp_id: String = str(info.get("map", "default"))
+			var mp_nm: String = str(tpl_names.get(mp_id, mp_id))
+			var treas_s: String = " · ₩%s" % _fmt_num(int(info.get("treasury", 0))) if info.has("treasury") else ""
+			lab.text = "%s: %s · 인구 %s%s\n  %d일차 · %s · v%s · %02d/%02d %02d:%02d" % [
+				names[slot], info.get("city", "?"), _fmt_num(int(info.get("population", 0))), treas_s,
+				int(info.get("day", 0)), mp_nm, info.get("version", "?"), dt["month"], dt["day"], dt["hour"], dt["minute"]]
+		if _slot_load_btns.has(slot):
+			(_slot_load_btns[slot] as Button).disabled = not has_data
+		if _slot_del_btns.has(slot):
+			(_slot_del_btns[slot] as Button).disabled = not has_data
 
 func set_map_active(on: bool) -> void:
 	_style_btn(_btn_map, ACCENT if on else BTN_BG)
@@ -2520,6 +2767,7 @@ func toast(text: String) -> void:
 
 func _toggle_panel(p: Control) -> void:
 	var show := not p.visible
+	close_confirm()
 	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _dist_panel, _backup_modal, _sim_panel, _sim_mini_bar]:
 		if other != null:
 			other.visible = false
@@ -2543,6 +2791,7 @@ func _toggle_panel(p: Control) -> void:
 		_refresh_milestones()
 	if p == _menu_panel and show:
 		refresh_save_slots()
+	_sync_status_badges()
 	if show:
 		var vp: Vector2 = get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(1280.0, 720.0)
 		_fit_responsive_panels(vp)
@@ -3189,6 +3438,10 @@ func _update_tutorial_highlight() -> void:
 		_tut_hl_tag.visible = false
 		return
 	var tgt: Control = _tut_targets[_tut_hl_key]
+	var redirected := false
+	if (not is_instance_valid(tgt) or not tgt.is_visible_in_tree()) and _tray_collapsed and _tray_pill != null and _tray_pill.is_visible_in_tree() and _tut_hl_key in ["roads", "zoning", "power", "water", "speed"]:
+		tgt = _tray_pill
+		redirected = true
 	if not is_instance_valid(tgt) or not tgt.is_visible_in_tree():
 		_tut_hl_ring.visible = false
 		_tut_hl_tag.visible = false
@@ -3207,7 +3460,7 @@ func _update_tutorial_highlight() -> void:
 	var vp := _root.get_viewport_rect().size
 	var near_bottom := rect.position.y > vp.y * 0.5
 	_tut_hl_tag.visible = true
-	_tut_hl_tag_lbl.text = "▼ 여기!" if near_bottom else "▲ 여기!"
+	_tut_hl_tag_lbl.text = "▼ 메뉴 열기!" if redirected else ("▼ 여기!" if near_bottom else "▲ 여기!")
 	var tw := maxf(68.0, _tut_hl_tag.size.x)
 	var th := maxf(24.0, _tut_hl_tag.size.y)
 	var bob := sin(t * 6.0) * 3.5
@@ -3224,7 +3477,7 @@ func hide_tutorial() -> void:
 	set_tutorial_highlight("")
 
 func close_panels() -> bool:
-	var any := false
+	var any := close_confirm()
 	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _dist_panel, _result_panel, _ms_popup, _backup_modal, _sim_panel, _sim_mini_bar]:
 		if other != null and other.visible:
 			any = true
@@ -3234,6 +3487,7 @@ func close_panels() -> bool:
 		if is_instance_valid(sp) and sp.visible:
 			any = true
 			sp.visible = false
+	_sync_status_badges()
 	return any
 
 # ---------------------------------------------------------------------------
@@ -3359,6 +3613,7 @@ func _refresh_inspector(b: Dictionary) -> void:
 	_insp_title.text = ("%s (%s)" % [b["name"], sp["name"]]) if String(b.get("name", "")) != "" else "%s  #%d" % [sp["name"], b["id"]]
 	var icon := "res"
 	match b["type"]:
+		"res_low": icon = "res"
 		"res_mid": icon = "villa"
 		"mixed": icon = "mixed"
 		"apt_complex": icon = "complex"
@@ -3369,12 +3624,17 @@ func _refresh_inspector(b: Dictionary) -> void:
 		"office": icon = "office"
 		"ind": icon = "ind"
 		"wind", "solar", "coal_plant", "gas_plant", "substation": icon = "power"
-		"water": icon = "water"
+		"water", "reservoir", "kwater", "drain_pump", "sewage", "sewage_regional": icon = "water"
+		"landfill", "transfer_station", "incinerator": icon = "recycle"
 		"fire": icon = "fire"
 		"police": icon = "police"
-		"hospital": icon = "health"
-		"school", "university": icon = "edu"
-		"park", "plaza", "sports_park", "botanical": icon = "park"
+		"hospital", "welfare", "community": icon = "health"
+		"school", "university", "library": icon = "edu"
+		"park", "plaza", "sports_park", "botanical", "ballpark": icon = "park"
+		"market", "convention", "cargo_terminal": icon = "city"
+		"cargo_rail", "ktx", "rail_museum": icon = "bus"
+		"seaport": icon = "port"
+		"airport": icon = "plane"
 		"landmark": icon = "landmark"
 	_insp_icon.set_icon(icon, Color(0.5, 0.85, 1.0))
 	var mx: int = sp.get("max_lvl", 1)
@@ -3768,13 +4028,16 @@ func _add_transit_row(l: Dictionary, is_metro: bool) -> void:
 	)
 	row.add_child(go)
 	var del := Button.new(); del.text = "삭제"; del.custom_minimum_size = Vector2(46, 26); del.focus_mode = Control.FOCUS_NONE; _style_btn(del, Color(0.62, 0.16, 0.18), 5)
+	var line_nm: String = str(l["name"])
 	del.pressed.connect(func():
-		if is_metro:
-			_sim.metro_delete_line(lid)
-		else:
-			_sim.bus_delete_line(lid)
-		transit_changed_ui.emit()
-		_refresh_transit_panel(true)
+		ask_confirm("노선 삭제", "'%s' 노선을 삭제하시겠습니까?\n운행 중인 차량과 노선 설정이 제거됩니다." % line_nm, "삭제", func():
+			if is_metro:
+				_sim.metro_delete_line(lid)
+			else:
+				_sim.bus_delete_line(lid)
+			transit_changed_ui.emit()
+			_refresh_transit_panel(true)
+		)
 	)
 	row.add_child(del)
 

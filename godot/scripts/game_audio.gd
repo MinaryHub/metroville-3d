@@ -85,14 +85,20 @@ func _process(delta: float) -> void:
 # Public API
 # ---------------------------------------------------------------------------
 func play(name: String, pitch_jitter: float = 0.04) -> void:
-	if not enabled or muted or not _sfx.has(name):
+	if not enabled or muted or float(vol.get("master", 0.0)) <= 0.001 or float(vol.get("sfx", 0.0)) <= 0.001 or not _sfx.has(name):
 		return
 	var now := Time.get_ticks_msec() * 0.001
 	if now - float(_last.get(name, -10.0)) < float(MIN_GAP.get(name, 0.05)):
 		return
 	_last[name] = now
-	var p := _pool[_pool_i]
-	_pool_i = (_pool_i + 1) % _pool.size()
+	var p: AudioStreamPlayer = null
+	for cand in _pool:
+		if not cand.playing:
+			p = cand
+			break
+	if p == null:
+		p = _pool[_pool_i]
+		_pool_i = (_pool_i + 1) % _pool.size()
 	p.stream = _sfx[name]
 	p.pitch_scale = 1.0 + randf_range(-pitch_jitter, pitch_jitter)
 	p.play()

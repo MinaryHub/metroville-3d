@@ -2405,6 +2405,8 @@ func _init_vehicle_multimeshes() -> void:
 # ---------------------------------------------------------------------------
 # Ambient life: pedestrians on sidewalks & boats on the river
 # ---------------------------------------------------------------------------
+var _next_ped_id: int = 1
+
 func respawn_pedestrians(net: RoadNetwork) -> void:
 	_peds.clear()
 	if ped_cap <= 0:
@@ -2455,7 +2457,9 @@ func respawn_pedestrians(net: RoadNetwork) -> void:
 		if not seg["is_bridge"] and int(seg.get("elev", 0)) == 0:
 			wp0.y = RoadNetwork.deck_y(seg, c0, r0)
 		wp0.y += 0.32
-		_peds.append({"id": i + 1, "age_group": age_g, "seg": seg["id"], "t": t0, "pos": c0, "wpos": wp0, "side": side_v,
+		var pid: int = _next_ped_id
+		_next_ped_id += 1
+		_peds.append({"id": pid, "age_group": age_g, "seg": seg["id"], "t": t0, "pos": c0, "wpos": wp0, "side": side_v,
 			"dir": 1.0 if rng.randf() < 0.5 else -1.0, "speed": spd, "lat": lat_v, "scale": sc * rng.randf_range(0.94, 1.06),
 			"col": Color(shirt.r, shirt.g, shirt.b, phase), "pants": pants[rng.randi_range(0, pants.size() - 1)], "ph": phase * TAU})
 

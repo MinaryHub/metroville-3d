@@ -36,12 +36,20 @@ var stats := {"fire_calls": 0, "fire_resp_sum": 0.0, "fire_resp_n": 0, "fire_unr
 func clear() -> void:
 	units.clear()
 	_ems_acc = 0.0
+	_patrol_acc = 0.0
+	_cargo_acc = 0.0
 	_st_cache.clear()
 	_st_cache_n = -1
 	_gate_cache.clear()
 	_gate_cache_sig = Vector2i(-1, -1)
 	for k in stats.keys():
 		stats[k] = 0 if stats[k] is int else 0.0
+
+func has_unit_targeting(bid: int, svc: String = "") -> bool:
+	for u in units:
+		if int(u.get("target", -1)) == bid and (svc == "" or str(u.get("svc", "")) == svc):
+			return true
+	return false
 
 func avg(kind: String) -> float:
 	var n := int(stats.get(kind + "_resp_n", 0))

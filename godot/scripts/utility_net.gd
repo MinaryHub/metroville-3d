@@ -59,6 +59,12 @@ func clear() -> void:
 	_pgen_roots.clear()
 	_line_resolved.clear()
 
+func invalidate() -> void:
+	_sig = ""
+	_acc_sig = ""
+	_acc.clear()
+	status_sig = ""
+
 func to_dict() -> Dictionary:
 	var out: Array = []
 	for l in lines:
@@ -340,7 +346,7 @@ func _solve(sim: CitySimulation) -> void:
 		_wroot[k] = _find(wt, int(k))
 	# Track active power generation (MW) per connected power grid root
 	_pgen_roots.clear()
-	var outage_bid: int = int(sim.state.get("outage_bid", -1))
+	var outage_bid: int = int(sim.state.get("outage_bid", -1)) if int(sim.state.get("outage_days", 0)) > 0 else -1
 	for bl in sim.buildings:
 		if bl["status"] != "active" or int(bl["id"]) == outage_bid:
 			continue

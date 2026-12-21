@@ -1081,7 +1081,7 @@ func plan_road_grid(a: Vector3, b: Vector3, road_type: int, elev: int = 0) -> Di
 			polylines.append([col_pts, half_w])
 		if not is_road_unlocked(road_type):
 			reason = "아직 해금되지 않은 도로입니다"
-		elif not is_owned(Vector3(min_x, 0, min_z)) or not is_owned(Vector3(max_x, 0, max_z)):
+		elif not is_owned(Vector3(min_x, 0, min_z)) or not is_owned(Vector3(max_x, 0, max_z)) or not is_owned(Vector3(min_x, 0, max_z)) or not is_owned(Vector3(max_x, 0, min_z)):
 			reason = "소유한 토지 안에서만 건설할 수 있습니다"
 		elif int(state["treasury"]) < total_cost:
 			reason = "자금 부족 (₩%d 필요)" % total_cost
@@ -1375,6 +1375,8 @@ func _move_building_record(b: Dictionary, new_pos: Vector3, new_yaw: float) -> v
 	_b_grid[new_gk].append(b)
 	var pad := 0.0 if bool(b.get("zoned", false)) else 2.0
 	b["cells"] = zones.claim_rect(bid, new_pos, new_yaw, float(b["w"]) + pad, float(b["d"]) + pad)
+	b["uv"] = -1
+	util.invalidate()
 	zones.version += 1
 	_maps_dirty = true
 	if str(b["type"]) == "metro_station":
@@ -1470,7 +1472,8 @@ func find_building_at(pos: Vector3, radius: float = 4.0) -> Dictionary:
 	for b in buildings:
 		var bp: Vector3 = b["pos"]
 		var d := Vector2(bp.x - pos.x, bp.z - pos.z).length()
-		if d > 40.0:
+		var max_r: float = Vector2(float(b["w"]), float(b["d"])).length() * 0.5 + radius + 2.0
+		if d > max_r:
 			continue
 		if _in_rect(pos, bp, b["yaw"], float(b["w"]) + radius, float(b["d"]) + radius) and d < best_d:
 			best_d = d
@@ -2059,6 +2062,8 @@ func load_dict(d: Dictionary) -> void:
 	var mh: Array[int] = []
 	for v in st.get("money_history", []): mh.append(int(v))
 	state["money_history"] = mh
+	if d.has("terrain_edits"):
+		TerrainField.apply_edits(d["terrain_edits"])
 	roads.from_dict(d.get("roads", {}))
 	districts.from_dict(d.get("districts", {}))
 	for t in d.get("tiles", []):
@@ -2080,6 +2085,8 @@ func load_dict(d: Dictionary) -> void:
 			b[k] = int(b[k])
 		b["pos"] = Vector3(e["pos"][0], e["pos"][1], e["pos"][2])
 		b["problems"] = [] as Array[String]
+		b.erase("fire_unit")
+		b.erase("fire_lost")
 		_register(b)
 		var pad := 0.0 if b["zoned"] else 2.0
 		b["cells"] = zones.claim_rect(b["id"], b["pos"], b["yaw"], float(b["w"]) + pad, float(b["d"]) + pad)
@@ -2129,8 +2136,6 @@ func load_dict(d: Dictionary) -> void:
 		util.from_dict(d["utility"])
 	else:
 		util.auto_link(self)   # saves before v1.8: tie remote plants to the road grid
-	if d.has("terrain_edits"):
-		TerrainField.apply_edits(d["terrain_edits"])
 	for e in d.get("trees", []):
 		if e is Array and e.size() >= 6:
 			planted_trees.append({"pos": Vector3(float(e[0]), float(e[1]), float(e[2])), "kind": int(e[3]), "scale": float(e[4]), "yaw": float(e[5])})
@@ -3482,11 +3487,11 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		if b["status"] == "building" or b["status"] == "planned" or b.get("decor", false):
 			continue
 		bld_n += 1
-		if cat_of(str(b["type"])) == "park":
+		var sp: Dictionary = BUILDING_SPECS[b["type"]]
+		if b["type"] in ["park", "plaza", "sports_park", "botanical"]:
 			park_n += 1
 		if int(b.get("uv", -1)) != uv:
 			util.assign(self, b)
-		var sp: Dictionary = BUILDING_SPECS[b["type"]]
 		var is_out := (out_bid >= 0 and int(b["id"]) == out_bid)
 		var on: float = 0.0 if (is_out or b["status"] == "abandoned" or b["status"] == "burning" or b["status"] == "flooded") else 1.0
 		if sp.has("gar") and on > 0.0 and (not sp.has("gar_store") or float(b["fill_amt"]) < float(sp["gar_store"])):
@@ -3507,7 +3512,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			p_use += -sp["pow"] * lvm
 			pg_use[pg] = float(pg_use.get(pg, 0.0)) - float(sp["pow"]) * lvm
 		if sp["wat"] > 0.0:
-			w_prod += sp["wat"] * us * eff_wat
+			w_prod += sp["wat"] * on * us * eff_wat
 			wg_prod[wg] = float(wg_prod.get(wg, 0.0)) + float(sp["wat"]) * on * us * eff_wat
 		else:
 			var wu: float = -sp["wat"] * lvm
@@ -3814,6 +3819,11 @@ func run_tick(tick_dt: float = 0.0) -> void:
 			b["burn_t"] += udt
 			b["residents"] = 0
 			b["jobs"] = 0
+			if not fleet.has_unit_targeting(int(b["id"]), "fire"):
+				b.erase("fire_unit")
+				if not b.get("fire_lost", false):
+					if not fleet.dispatch_fire(self, b):
+						b["fire_lost"] = true
 			# with an engine on the way the fire is held back longer; the engine itself puts it out
 			var limit := 22.0 if (b.get("fire_lost", false) or not b.has("fire_unit")) else 70.0
 			if b["burn_t"] > limit:
@@ -5336,7 +5346,7 @@ func _terrain_protected(wx: float, wz: float) -> bool:
 		var sg: Dictionary = roads.segments[on["seg_id"]]
 		if float(on["dist"]) < RoadNetwork.half_total_width(sg["type"]) + 9.0:
 			return true
-	for b in buildings_near(p, 48.0):
+	for b in buildings_near(p, 115.0):
 		var bp: Vector3 = b["pos"]
 		var r := Vector2(float(b["w"]), float(b["d"])).length() * 0.5 + 10.0
 		if Vector2(bp.x - wx, bp.z - wz).length() < r:

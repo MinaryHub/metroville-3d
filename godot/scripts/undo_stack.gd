@@ -58,8 +58,8 @@ func capture(rect: Rect2) -> void:
 	var c := rect.get_center()
 	var r := rect.size.length() * 0.5
 	var blds: Dictionary = _cur["blds"]
-	var grown := rect.grow(40.0)
-	for b in sim.buildings_near(Vector3(c.x, 0.0, c.y), r + 60.0):
+	var grown := rect.grow(95.0)
+	for b in sim.buildings_near(Vector3(c.x, 0.0, c.y), r + 115.0):
 		var bid: int = b["id"]
 		if blds.has(bid) or not grown.has_point(Vector2(b["pos"].x, b["pos"].z)):
 			continue
@@ -219,9 +219,14 @@ func undo() -> String:
 			continue
 		var b: Dictionary = rec_b.duplicate(true)
 		b["problems"] = [] as Array[String]
+		b["uv"] = -1
+		sim._next_b_id = maxi(sim._next_b_id, bid + 1)
 		sim._register(b)
 		var pad := 0.0 if b["zoned"] else 2.0
 		b["cells"] = sim.zones.claim_rect(bid, b["pos"], b["yaw"], float(b["w"]) + pad, float(b["d"]) + pad)
+		sim.util.invalidate()
+		if str(b["type"]) == "metro_station":
+			sim._transit_changed()
 		sim.building_added.emit(b)
 	# 6. zone colours
 	for rec in (t["cells"] as Dictionary).values():

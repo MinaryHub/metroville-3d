@@ -2912,12 +2912,12 @@ func _on_new_day() -> void:
 	_tick_city_events()
 
 const CITY_EVENT_DEFS := {
-	"ballpark": {"title": "⚾ 프로야구 홈경기 · 만원 관중", "days": 2, "tourism_mul": 1.55, "trade_mul": 1.0, "transit_boost": 0.10, "power_mw": 22.0, "traffic_mul": 1.28, "color": Color(1.0, 0.72, 0.20)},
-	"convention": {"title": "🌐 국제 MICE 박람회 개막", "days": 3, "tourism_mul": 1.50, "trade_mul": 1.15, "transit_boost": 0.08, "power_mw": 26.0, "traffic_mul": 1.22, "color": Color(0.25, 0.85, 1.0)},
-	"market": {"title": "🏮 전통시장 야시장 · 지역축제", "days": 2, "tourism_mul": 1.32, "trade_mul": 1.0, "transit_boost": 0.05, "power_mw": 10.0, "traffic_mul": 1.15, "color": Color(1.0, 0.48, 0.35)},
-	"airport": {"title": "✈️ 국제 노선 성수기 · 해외 관광객 급증", "days": 3, "tourism_mul": 1.65, "trade_mul": 1.25, "transit_boost": 0.09, "power_mw": 24.0, "traffic_mul": 1.24, "color": Color(0.45, 0.78, 1.0)},
-	"seaport": {"title": "🚢 초대형 컨테이너선 입항 · 수출 호황", "days": 3, "tourism_mul": 1.15, "trade_mul": 1.45, "transit_boost": 0.03, "power_mw": 18.0, "traffic_mul": 1.18, "color": Color(0.25, 0.92, 0.65)},
-	"ktx": {"title": "🚄 KTX 연휴 특별 수송 · 광역 방문객 집중", "days": 2, "tourism_mul": 1.38, "trade_mul": 1.05, "transit_boost": 0.14, "power_mw": 16.0, "traffic_mul": 1.20, "color": Color(0.35, 0.88, 0.98)}
+	"ballpark": {"title": "[야구] 프로야구 홈경기 · 만원 관중", "days": 2, "tourism_mul": 1.55, "trade_mul": 1.0, "transit_boost": 0.10, "power_mw": 22.0, "traffic_mul": 1.28, "color": Color(1.0, 0.72, 0.20)},
+	"convention": {"title": "[박람회] 국제 MICE 박람회 개막", "days": 3, "tourism_mul": 1.50, "trade_mul": 1.15, "transit_boost": 0.08, "power_mw": 26.0, "traffic_mul": 1.22, "color": Color(0.25, 0.85, 1.0)},
+	"market": {"title": "[야시장] 전통시장 야시장 · 지역축제", "days": 2, "tourism_mul": 1.32, "trade_mul": 1.0, "transit_boost": 0.05, "power_mw": 10.0, "traffic_mul": 1.15, "color": Color(1.0, 0.48, 0.35)},
+	"airport": {"title": "[공항] 국제 노선 성수기 · 해외 관광객 급증", "days": 3, "tourism_mul": 1.65, "trade_mul": 1.25, "transit_boost": 0.09, "power_mw": 24.0, "traffic_mul": 1.24, "color": Color(0.45, 0.78, 1.0)},
+	"seaport": {"title": "[항만] 초대형 컨테이너선 입항 · 수출 호황", "days": 3, "tourism_mul": 1.15, "trade_mul": 1.45, "transit_boost": 0.03, "power_mw": 18.0, "traffic_mul": 1.18, "color": Color(0.25, 0.92, 0.65)},
+	"ktx": {"title": "[KTX] 연휴 특별 수송 · 광역 방문객 집중", "days": 2, "tourism_mul": 1.38, "trade_mul": 1.05, "transit_boost": 0.14, "power_mw": 16.0, "traffic_mul": 1.20, "color": Color(0.35, 0.88, 0.98)}
 }
 
 func trigger_city_event(kind: String = "") -> Dictionary:
@@ -2951,7 +2951,7 @@ func trigger_city_event(kind: String = "") -> Dictionary:
 	}
 	state["active_event"] = ev
 	state["event_cooldown"] = int(def["days"]) + rng.randi_range(3, 6)
-	push_news("🎉 %s (전력 +%.0fMW · 클릭해 행사장 이동)" % [ev["title"], ev["power_mw"]], ev["pos"], int(ev["bid"]), "milestone")
+	push_news("%s (전력 +%.0fMW · 클릭해 행사장 이동)" % [ev["title"], ev["power_mw"]], ev["pos"], int(ev["bid"]), "milestone")
 	return ev
 
 func _tick_city_events() -> void:
@@ -4839,7 +4839,7 @@ func vehicle_summary(v: Dictionary) -> Dictionary:
 		if v.get("is_truck", false):
 			kind = "cargo"
 		var tp: String = str(v.get("trip", ""))
-		purpose = {"work": "출근 통행", "home": "퇴근 귀가", "shop": "쇼핑 · 외출", "regional": "광역 시외 통행", "event": "🎉 행사장 방문 이동"}.get(tp, "시내 주행")
+		purpose = {"work": "출근 통행", "home": "퇴근 귀가", "shop": "쇼핑 · 외출", "regional": "광역 시외 통행", "event": "[행사] 행사장 방문 이동"}.get(tp, "시내 주행")
 		origin = _place_label(int(v.get("from_bid", -1)))
 		dest = _place_label(int(v.get("to_bid", -1)))
 	var seg_id := int(v.get("seg_id", -1))
@@ -4985,7 +4985,7 @@ func citizen_summary(p: Dictionary) -> Dictionary:
 		dest_bid = shop_bid if shop_bid > 0 else home_bid
 	elif not act_ev.is_empty() and (pid % 4 == 0):
 		dest_bid = int(act_ev.get("bid", -1))
-		activity = "🎉 행사 관람 이동 중 (%s)" % str(act_ev.get("title", "")).split("·")[0].strip_edges()
+		activity = "[행사] 행사 관람 이동 중 (%s)" % str(act_ev.get("title", "")).split("·")[0].strip_edges()
 	elif h >= 6.5 and h < 10.0:
 		if age_g == "child":
 			activity = "등교 중"; dest_bid = work_bid

@@ -91,6 +91,8 @@ var _road_mesh_entries: Array[Dictionary] = []
 var _overlay_mats: Dictionary = {}
 var _hover_mat: StandardMaterial3D
 var _hover_target: GeometryInstance3D
+var _chunk_iv_mmi: MultiMeshInstance3D
+var _hover_box: MeshInstance3D
 var _info_mode: String = "none"
 var _overlay_img: Image
 var _overlay_tex: ImageTexture
@@ -462,7 +464,13 @@ func rebuild_world(sim: CitySimulation) -> void:
 	refresh_districts(sim)
 	build_map_labels()
 	_util_ver = -1
+	_util_status_sig = ""
+	if _chunk_iv_mmi != null:
+		_chunk_iv_mmi.visible = false
+	if _hover_box != null:
+		_hover_box.visible = false
 	refresh_utility(sim)
+	_rebuild_chunk_infoview(sim)
 	if OS.has_environment("MV_PROFILE"):
 		print("PROFILE roads=%d forest=%d buildings=%d zones+veh=%d" % [t1 - t0, t2 - t1, t3 - t2, Time.get_ticks_msec() - t3])
 
@@ -615,7 +623,13 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	refresh_districts(sim)
 	build_map_labels()
 	_util_ver = -1
+	_util_status_sig = ""
+	if _chunk_iv_mmi != null:
+		_chunk_iv_mmi.visible = false
+	if _hover_box != null:
+		_hover_box.visible = false
 	refresh_utility(sim)
+	_rebuild_chunk_infoview(sim)
 	if OS.has_environment("MV_PROFILE"):
 		print("ADDPROF ", prof_add)
 	_stream_hold = false
@@ -1461,6 +1475,8 @@ func _flush_schunks() -> void:
 		buildings_root.add_child(cm)
 		ch["node"] = cm
 	_schunk_dirty.clear()
+	if _info_mode != "none" and _sim_ref != null:
+		_rebuild_chunk_infoview(_sim_ref)
 
 func add_building(b: Dictionary) -> void:
 	var t := Time.get_ticks_usec()
@@ -1734,6 +1750,19 @@ func hide_marquee_box() -> void:
 	if marquee_border != null:
 		marquee_border.visible = false
 
+func _ensure_hover_box() -> void:
+	if _hover_box != null and is_instance_valid(_hover_box):
+		return
+	_hover_box = MeshInstance3D.new()
+	_hover_box.name = "HoverBox"
+	var bm := BoxMesh.new()
+	bm.size = Vector3(1.0, 1.0, 1.0)
+	_hover_box.mesh = bm
+	_hover_box.material_override = _hover_mat
+	_hover_box.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_hover_box.visible = false
+	add_child(_hover_box)
+
 func set_hover(sim: CitySimulation, bid: int, seg_id: int) -> void:
 	var target: GeometryInstance3D = null
 	if bid > 0:
@@ -1743,12 +1772,23 @@ func set_hover(sim: CitySimulation, bid: int, seg_id: int) -> void:
 			if e["seg_id"] == seg_id:
 				target = e["node"]
 				break
+	if bid > 0 and target == null and sim != null:
+		var hb := sim.get_building(bid)
+		if not hb.is_empty():
+			_ensure_hover_box()
+			var bp: Vector3 = hb["pos"]
+			_hover_box.position = Vector3(bp.x, bp.y + float(hb["h"]) * 0.5 + 0.3, bp.z)
+			_hover_box.rotation = Vector3(0.0, float(hb["yaw"]), 0.0)
+			_hover_box.scale = Vector3(float(hb["w"]) + 1.0, float(hb["h"]) + 1.0, float(hb["d"]) + 1.0)
+			_hover_box.visible = true
+		elif _hover_box != null:
+			_hover_box.visible = false
+	elif _hover_box != null:
+		_hover_box.visible = false
 	if target == _hover_target:
 		return
 	if _hover_target != null and is_instance_valid(_hover_target):
 		_hover_target.material_overlay = null
-		if _info_mode != "none" and bid > 0:
-			pass
 	_hover_target = target
 	if target != null:
 		target.material_overlay = _hover_mat
@@ -1759,6 +1799,8 @@ func clear_hover(sim: CitySimulation) -> void:
 	if _hover_target != null and is_instance_valid(_hover_target):
 		_hover_target.material_overlay = null
 	_hover_target = null
+	if _hover_box != null and is_instance_valid(_hover_box):
+		_hover_box.visible = false
 	if _info_mode != "none":
 		refresh_infoview(sim)
 
@@ -1962,11 +2004,54 @@ func _apply_building_overlay(b: Dictionary) -> void:
 	else:
 		mi.material_overlay = _overlay_mat(_building_overlay_color(b, _info_mode))
 
+func _rebuild_chunk_infoview(sim: CitySimulation) -> void:
+	if _info_mode == "none" or sim == null or _schunk_of.is_empty():
+		if _chunk_iv_mmi != null and is_instance_valid(_chunk_iv_mmi):
+			_chunk_iv_mmi.visible = false
+		return
+	if _chunk_iv_mmi == null or not is_instance_valid(_chunk_iv_mmi):
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		var bm := BoxMesh.new()
+		bm.size = Vector3(1.0, 1.0, 1.0)
+		mm.mesh = bm
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.vertex_color_use_as_albedo = true
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.render_priority = 3
+		_chunk_iv_mmi = MultiMeshInstance3D.new()
+		_chunk_iv_mmi.name = "ChunkInfoView"
+		_chunk_iv_mmi.multimesh = mm
+		_chunk_iv_mmi.material_override = mat
+		_chunk_iv_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(_chunk_iv_mmi)
+	var list: Array = []
+	for b in sim.buildings:
+		if _schunk_of.has(b["id"]):
+			list.append(b)
+	var m: MultiMesh = _chunk_iv_mmi.multimesh
+	m.instance_count = list.size()
+	for i in range(list.size()):
+		var b: Dictionary = list[i]
+		var bp: Vector3 = b["pos"]
+		var bh: float = float(b["h"])
+		var xf := Transform3D(
+			Basis(Vector3.UP, float(b["yaw"])).scaled(Vector3(float(b["w"]) + 0.6, bh + 0.6, float(b["d"]) + 0.6)),
+			Vector3(bp.x, bp.y + bh * 0.5 + 0.25, bp.z)
+		)
+		m.set_instance_transform(i, xf)
+		var col: Color = _building_overlay_color(b, _info_mode)
+		m.set_instance_color(i, Color(col.r, col.g, col.b, 0.68))
+	_chunk_iv_mmi.visible = not list.is_empty()
+
 func set_infoview(mode: String, sim: CitySimulation) -> void:
 	_info_mode = mode
 	_sim_ref = sim
 	for b in sim.buildings:
 		_apply_building_overlay(b)
+	_rebuild_chunk_infoview(sim)
 	set_traffic_overlay(mode == "traffic", sim)
 	set_transit_overlay(mode == "transit" or map_mode)
 	refresh_utility_status(sim)
@@ -2055,6 +2140,7 @@ func refresh_infoview(sim: CitySimulation) -> void:
 		return
 	for b in sim.buildings:
 		_apply_building_overlay(b)
+	_rebuild_chunk_infoview(sim)
 	if _info_mode == "traffic":
 		set_traffic_overlay(true, sim)
 

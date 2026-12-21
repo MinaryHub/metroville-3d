@@ -28,6 +28,7 @@ var _shown: float = 0.0
 var _tip_t: float = 0.0
 var _tip_i: int = 0
 var _closing: bool = false
+var _fade_tween: Tween
 
 func _init() -> void:
 	layer = 120
@@ -39,7 +40,7 @@ func _ready() -> void:
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP   # swallow clicks while loading
 	add_child(_root)
 	var font := SystemFont.new()
-	font.font_names = PackedStringArray(["Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR", "SamsungOne", "NanumGothic", "Apple SD Gothic Neo", "Segoe UI", "Roboto", "sans-serif"])
+	font.font_names = PackedStringArray(["Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR", "SamsungOne", "NanumGothic", "Apple SD Gothic Neo", "Segoe UI", "Roboto", "sans-serif", "DejaVu Sans"])
 	var theme := Theme.new()
 	theme.default_font = font
 	_root.theme = theme
@@ -62,9 +63,10 @@ func _ready() -> void:
 
 	# Sleek dark glassmorphic progress card anchored near the bottom
 	var card := PanelContainer.new()
-	card.anchor_left = 0.19; card.anchor_right = 0.81
+	card.anchor_left = 0.14; card.anchor_right = 0.86
 	card.anchor_top = 1.0; card.anchor_bottom = 1.0
-	card.offset_top = -126; card.offset_bottom = -28
+	card.offset_top = -126; card.offset_bottom = -32
+	card.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var card_sb := StyleBoxFlat.new()
 	card_sb.bg_color = Color(0.028, 0.055, 0.118, 0.68)
@@ -91,6 +93,8 @@ func _ready() -> void:
 	vbox.add_child(top_row)
 	_status = _label("", 14, Color(0.94, 0.97, 1.0, 0.96))
 	_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_status.clip_text = true
+	_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	top_row.add_child(_status)
 	_pct = _label("0%", 14, Color(0.49, 0.83, 0.99, 1.0))
 	_pct.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -150,6 +154,8 @@ func _ready() -> void:
 
 	_tip = _label("", 13, Color(0.76, 0.83, 0.93, 0.92))
 	_tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_tip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_tip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tip_row.add_child(_tip)
 
 	var ver := _label(GameVersion.display(), 12, Color(0.70, 0.78, 0.88, 0.72))
@@ -178,11 +184,15 @@ func set_progress(p: float, text: String = "") -> void:
 		_status.text = text
 
 func reset(text: String) -> void:
+	if _fade_tween != null and _fade_tween.is_valid():
+		_fade_tween.kill()
+		_fade_tween = null
 	_progress = 0.0
 	_shown = 0.0
 	_closing = false
 	if _root != null:
 		_root.modulate.a = 1.0
+	set_process(true)
 	visible = true
 	set_progress(0.0, text)
 
@@ -210,6 +220,12 @@ func finish() -> void:
 	set_progress(1.0)
 	_shown = 1.0
 	_layout_bar()
-	var tw := create_tween()
-	tw.tween_property(_root, "modulate:a", 0.0, 0.45).set_trans(Tween.TRANS_SINE)
-	tw.tween_callback(func(): visible = false; _closing = false)
+	if _fade_tween != null and _fade_tween.is_valid():
+		_fade_tween.kill()
+	_fade_tween = create_tween()
+	_fade_tween.tween_property(_root, "modulate:a", 0.0, 0.45).set_trans(Tween.TRANS_SINE)
+	_fade_tween.tween_callback(func():
+		visible = false
+		_closing = false
+		set_process(false)
+	)

@@ -224,12 +224,12 @@ func _init() -> void:
 			"steps_pc": [
 				"• 도시 등급(F2)이 오르면 소방서·병원·학교·물재생센터(하수)·지하철·공항이 차례로 해금됩니다.",
 				"• 인구가 늘어 땅이 좁아지면 지도(M)에서 인접 토지를 매입해 확장할 수 있습니다.",
-				"• 우측 상단 메뉴(☰)에서 홍수 대비·신도시 건설 같은 시나리오에도 도전해 보세요!"
+				"• 우측 상단 메뉴 버튼에서 홍수 대비·신도시 건설 같은 시나리오에도 도전해 보세요!"
 			],
 			"steps_mobile": [
 				"• 도시 등급(깃발 아이콘)이 오르면 소방서·병원·학교·하수처리장·지하철·공항이 해금됩니다.",
 				"• 땅이 좁아지면 상단 지도 아이콘에서 인접 토지를 매입해 도시를 넓힐 수 있습니다.",
-				"• 우측 상단 메뉴(☰)에서 다양한 시나리오와 세이브 백업/복원도 이용해 보세요!"
+				"• 우측 상단 메뉴 버튼에서 다양한 시나리오와 세이브 백업/복원도 이용해 보세요!"
 			],
 			"tip": "소방서·병원·경찰서는 차량이 도로로 출동하므로 동네 가까이 배치해야 골든타임을 지킬 수 있습니다.",
 			"highlight": "",
@@ -467,7 +467,7 @@ func progress(main: Node) -> Dictionary:
 			ratio = (0.5 if has_w else 0.0) + (0.5 if w_conn else 0.0)
 			items = [
 				{"label": "강가에 취수장 건설", "ok": has_w, "detail": "%.0f ㎥" % float(sim.state["water_prod"])},
-				{"label": "마을 도로망에 상수도 연결됨", "ok": w_conn, "detail": "💧 급수 중" if w_conn else "미연결"}
+				{"label": "마을 도로망에 상수도 연결됨", "ok": w_conn, "detail": "급수 중" if w_conn else "미연결"}
 			]
 			if has_w and not w_conn:
 				hint = "⚠ 취수장이 마을 도로와 떨어져 있습니다! 도로를 연장하거나 [수도] → '상수도관'으로 연결하세요."
@@ -482,7 +482,7 @@ func progress(main: Node) -> Dictionary:
 				{"label": "도시 인구 150명 달성", "ok": done, "detail": "%d / 150명" % mini(pop, 150)}
 			]
 			if sp_v <= 0.01:
-				hint = "⏸ 시간이 일시정지 상태입니다! ▶▶ 버튼을 눌러 시간을 흐르게 하세요."
+				hint = "[일시정지] 시간이 멈춰 있습니다! ▶▶ 버튼을 눌러 시간을 흐르게 하세요."
 			elif pop < 150 and int(sim.state.get("util_nogrid", 0)) > 0:
 				hint = "⚠ 전기·수도가 닿지 않는 건물이 있습니다. 송전선·상수도관 연결을 확인하세요."
 		"infoview":
@@ -502,7 +502,7 @@ func progress(main: Node) -> Dictionary:
 			done = main.hud.is_policy_or_stats_open()
 			ratio = 1.0 if done else 0.0
 			items = [
-				{"label": "정책(📋) 또는 도시 통계(📈) 창 열기", "ok": done, "detail": "열림" if done else "대기 중"}
+				{"label": "[정책] 또는 [도시 통계] 창 열기", "ok": done, "detail": "열림" if done else "대기 중"}
 			]
 		"end":
 			done = false

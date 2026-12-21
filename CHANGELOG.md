@@ -11,6 +11,25 @@ Metroville 3D (Godot 에디션)의 변경 기록입니다. [Keep a Changelog](ht
 
 ## [Unreleased]
 
+## [1.28.0] - 2026-12-21
+
+### 수정 · 개선 — 입력·카메라·모바일 정보 뷰 안정화 및 HUD·UI 완성도 개선 (1·2단계)
+- **카메라 · 터치 · 키보드 입력 버그 수정 (`SkylinesCamera`, `MainCity`, `AiChatPanel`)**:
+  - 3손가락→2손가락 전환 시 핀치 거리·중심점을 재계산해 화면 점프 제거, `Shift` 해제·UI 소비 여부와 무관하게 드래그 상태 정리
+  - UI 위 터치 시작·드래그가 카메라로 새어 나가던 문제 차단(`ui_block_check`), 다이얼로그(`FileDialog`) 표시 중 월드 클릭 차단(`register_dialog`)
+  - `LineEdit`/`TextEdit` 입력 중 게임 단축키(`WASD`, `Space`, `1~3`, `B`, `I` 등) 오작동 차단, `Ctrl+Shift+Z` 오발동 방지, `Esc`로 입력 포커스 해제 및 월드 클릭 시 자동 포커스 해제
+  - `Z`/`X` 줌을 프레임레이트 독립(`exp(±1.4 * delta)`)으로 보정하고, 도로 모드 중 `PageUp`/`PageDown` 카메라 기울기 충돌 방지
+  - 모바일 배치 미리보기(`_staged_active`) 중 미세 드래그로 즉시 건설되던 오조작 수정, `relocate` 도구 터치바 연동(`begin_external_tool`), 지도 모드 클릭 시 인스펙터 오오픈 방지
+  - 일시정지/다중 터치 시 마퀴(사각형 영역 지정)가 오확정되지 않도록 차단하고 우클릭 해제·호버 잔상·툴팁 정리 보강
+- **모바일 경량 모드(`mobile_simple`) 정보 뷰 · 호버 하이라이트 지원 (`CityRenderer`)**:
+  - 청크 병합 건물에도 1-draw-call `MultiMesh` 기반 정보 뷰 색상 오버레이(`_chunk_iv_mmi`)와 호버/철거 박스 하이라이트(`_hover_box`)를 지원해 모바일에서도 전력·수도·지가·오염 등 정보 뷰 확인 가능
+- **UI 레이아웃 · 한글 차트 폰트 · 깨진 이모지 정리 · 패널 상호배타 (`SkylinesHUD`, `CitySimulation`, `Tutorial`, `LoadingScreen`, `AiChatPanel`)**:
+  - 경제·도시 통계 그래프(`draw_string`)가 기본 영문 폰트를 쓰던 버그를 수정해 한글 시스템 폰트(`_ui_font`) 적용, 깨지거나 두부(□)로 출력되던 이모지를 깔끔한 한글 태그(`[야구]`, `[해안]`, `[화물철도]`, `[공항]`, `[주의]`, `[단절]`, `[이동]` 등)로 교체
+  - `_fit_panel()`의 음수 좌표 버그를 수정하고, 반응형 리사이즈(`_fit_responsive_panels`)와 `ScrollContainer`를 주요 패널(예산·통계·정책·노선·정보 뷰·등급·메뉴·지구·튜토리얼·인스펙터·트레이·시뮬레이터)에 일괄 적용해 모바일(430~480px)에서 닫기 버튼 잘림 및 초소형 축소 해소
+  - 토스트 알림을 상단 중앙(`z_index = 55`)으로 이동해 우측 상단 버튼/패널 가림 해소, 상단 버튼 바 컨테이너 클릭 누수 수정, 툴팁 화면 경계 자동 반전·줄바꿈 적용
+  - 패널 간 상호 배타 정리(`_toggle_panel`, `close_panels`, `show_district`, `show_backup_modal`, `refresh_scenario`), 모달 오픈 시 튜토리얼·우측 터치바 자동 접힘/숨김, 로딩 화면 트윈 정리 및 줄바꿈·AI 채팅창 모바일 높이·포커스 개선
+
+
 ## [1.27.0] - 2026-12-12
 ### 추가 · 개선 — 친절한 인터랙티브 단계별 튜토리얼 전면 개편 (PC · 모바일 맞춤)
 - **버튼 반짝임 하이라이트 & 3D 위치 빛기둥 (`Tutorial`, `SkylinesHUD`, `CityRenderer`, `MainCity`)**:

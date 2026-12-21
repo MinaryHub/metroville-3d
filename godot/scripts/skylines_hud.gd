@@ -314,6 +314,24 @@ var _inspected_id: int = -1
 var _tooltip: PanelContainer
 var _tooltip_lbl: Label
 var _toast_box: VBoxContainer
+var _ui_font: Font
+var _side_panels: Array[Control] = []
+var _ui_dialogs: Array[Window] = []
+var _tray_scroll: ScrollContainer
+var _iv_scroll: ScrollContainer
+var _econ_main_scroll: ScrollContainer
+var _econ_bud_scroll: ScrollContainer
+var _stats_scroll: ScrollContainer
+var _ms_scroll: ScrollContainer
+var _menu_scroll: ScrollContainer
+var _dist_scroll: ScrollContainer
+var _policy_scroll: ScrollContainer
+var _tut_scroll: ScrollContainer
+var _insp_scroll: ScrollContainer
+var _transit_scroll: ScrollContainer
+var _sim_scroll: ScrollContainer
+var _toast_cc: CenterContainer
+var _resp_vp: Vector2 = Vector2.ZERO
 
 func setup(sim: CitySimulation) -> void:
 	_sim = sim
@@ -323,9 +341,22 @@ func setup(sim: CitySimulation) -> void:
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+func register_dialog(d: Window) -> void:
+	if d != null and not _ui_dialogs.has(d):
+		_ui_dialogs.append(d)
+
+func begin_external_tool(mode: String, sub_id: String = "") -> void:
+	_cur_tool = mode
+	_cur_sub = sub_id
+	set_touch_pan_mode(false)
+	_sync_touch_bar()
+
 func is_pointer_over_ui(pos: Vector2) -> bool:
+	for d in _ui_dialogs:
+		if is_instance_valid(d) and d.visible:
+			return true
 	for p in _ui_panels:
-		if p.is_visible_in_tree() and p.get_global_rect().has_point(pos):
+		if is_instance_valid(p) and p.is_visible_in_tree() and p.get_global_rect().has_point(pos):
 			return true
 	return false
 
@@ -342,13 +373,31 @@ func show_tooltip(text: String, at: Vector2) -> void:
 	if text.is_empty():
 		_tooltip.visible = false
 		return
+	var vp: Vector2 = get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(1280.0, 720.0)
+	var max_w: float = minf(340.0, maxf(180.0, vp.x - 24.0))
 	_tooltip_lbl.text = text
+	_tooltip_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_tooltip_lbl.custom_minimum_size.x = 0.0
 	_tooltip.visible = true
 	_tooltip.reset_size()
-	var vp := get_viewport().get_visible_rect().size
-	var p := at + Vector2(18, 18)
-	p.x = minf(p.x, vp.x - _tooltip.size.x - 8)
-	p.y = minf(p.y, vp.y - _tooltip.size.y - 8)
+	var sz: Vector2 = _tooltip.get_combined_minimum_size()
+	if sz.x > max_w:
+		_tooltip_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_tooltip_lbl.custom_minimum_size.x = max_w - 16.0
+		_tooltip.reset_size()
+		sz = _tooltip.get_combined_minimum_size()
+	_tooltip.size = sz
+	var p: Vector2
+	if _touch_ui:
+		p = Vector2(at.x - sz.x * 0.5, at.y - sz.y - 26.0)
+	else:
+		p = at + Vector2(18.0, 18.0)
+		if p.x + sz.x + 8.0 > vp.x:
+			p.x = at.x - sz.x - 14.0
+		if p.y + sz.y + 8.0 > vp.y:
+			p.y = at.y - sz.y - 14.0
+	p.x = clampf(p.x, 8.0, maxf(8.0, vp.x - sz.x - 8.0))
+	p.y = clampf(p.y, 8.0, maxf(8.0, vp.y - sz.y - 8.0))
 	_tooltip.position = p
 
 func hide_tooltip() -> void:
@@ -481,7 +530,7 @@ func refresh_telemetry(sim: CitySimulation) -> void:
 	var pk: String = str(s.get("peak_phase", "평시"))
 	var pk_tag := (" · " + pk) if pk != "평시" else ""
 	var ev_d: Dictionary = s.get("active_event", {})
-	var ev_tag := (" · 🎉 " + str(ev_d.get("title", "")).split("·")[0].strip_edges()) if not ev_d.is_empty() else ""
+	var ev_tag := (" · " + str(ev_d.get("title", "")).split("·")[0].strip_edges()) if not ev_d.is_empty() else ""
 	_lbl_date.text = "%s · %s · %02d:%02d%s%s" % [sim.date_string(), sim.season_name(), hh, mm, pk_tag, ev_tag]
 	var pm: float = s["pm25"]
 	var g := CitySimulation.pm_grade(pm)
@@ -611,16 +660,27 @@ func _label(text: String, size_px: int = 13, col: Color = Color.WHITE) -> Label:
 func add_side_panel(p: Control) -> void:
 	_root.add_child(p)
 	_ui_panels.append(p)
+	if not _side_panels.has(p):
+		_side_panels.append(p)
 
 func _reg(p: Control) -> Control:
 	_ui_panels.append(p)
 	return p
 
+func _has_blocking_panel_open() -> bool:
+	for other in [_econ_panel, _stats_panel, _policy_panel, _transit_panel, _menu_panel, _backup_modal, _ms_popup, _result_panel, _sim_panel, _insp]:
+		if other != null and other.visible:
+			return true
+	for sp in _side_panels:
+		if is_instance_valid(sp) and sp.visible:
+			return true
+	return false
+
 func _build_touch_bar() -> void:
 	_touch_ui = OS.has_feature("mobile") or DisplayServer.is_touchscreen_available() or "--mobile" in OS.get_cmdline_user_args()
 	_touch_bar = VBoxContainer.new()
 	_touch_bar.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
-	_touch_bar.offset_left = -70; _touch_bar.offset_right = -12; _touch_bar.offset_top = -120; _touch_bar.offset_bottom = 60
+	_touch_bar.offset_left = -66; _touch_bar.offset_right = -12; _touch_bar.offset_top = 0; _touch_bar.offset_bottom = 0
 	_touch_bar.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	_touch_bar.grow_vertical = Control.GROW_DIRECTION_BOTH
 	_touch_bar.add_theme_constant_override("separation", 8)
@@ -695,13 +755,14 @@ func set_touch_context(can_confirm: bool, confirm_tip: String = "배치 확정",
 func _sync_touch_bar() -> void:
 	if _touch_bar == null:
 		return
-	_touch_bar.visible = _touch_ui and _cur_tool != "inspect"
+	_touch_bar.visible = _touch_ui and _cur_tool != "inspect" and not _has_blocking_panel_open()
 	_touch_rotate.visible = _cur_tool in ["build", "complex", "prefab", "relocate", "newtown"]
 	_touch_elev.visible = _cur_tool == "road"
 	_touch_sample_h.visible = _cur_tool == "terraform" and _cur_sub == "flatten"
 	if _cur_tool == "inspect":
 		_touch_confirm.visible = false
 	_sync_touch_elev_icon()
+	_touch_bar.reset_size()
 
 func _sync_touch_elev_icon() -> void:
 	if _touch_elev == null or _touch_elev.get_child_count() == 0:
@@ -724,6 +785,11 @@ func _process(_delta: float) -> void:
 	if _root == null:
 		return
 	var vp := _root.get_viewport_rect().size
+	if vp != _resp_vp and vp.x > 10.0 and vp.y > 10.0:
+		_resp_vp = vp
+		_fit_responsive_panels(vp)
+	if _touch_bar != null:
+		_touch_bar.visible = _touch_ui and _cur_tool != "inspect" and not _has_blocking_panel_open()
 	if _news_cc != null and (vp.x != _news_vp_w or Engine.get_process_frames() % 60 == 0):
 		_news_vp_w = vp.x
 		_fit_news(vp)
@@ -749,6 +815,65 @@ func _fit_news(vp: Vector2) -> void:
 		_news_btn.custom_minimum_size.x = clampf(gap - 44.0, 0.0, 500.0)
 	_news_btn.visible = _news_btn.custom_minimum_size.x >= 90.0
 
+func _sync_tray_scroll_size(vp: Vector2) -> void:
+	if _tray_scroll == null or _tray_items == null:
+		return
+	var content_w: float = _tray_items.get_combined_minimum_size().x + 4.0
+	var max_w: float = maxf(260.0, vp.x - 48.0)
+	_tray_scroll.custom_minimum_size = Vector2(minf(maxf(120.0, content_w), max_w), 100.0)
+
+func _fit_responsive_panels(vp: Vector2) -> void:
+	var max_mh: float = maxf(240.0, vp.y - 24.0)
+	var max_mw: float = maxf(320.0, vp.x - 24.0)
+	var modal_specs := [
+		[_econ_panel, 680.0, 560.0],
+		[_stats_panel, 660.0, 480.0],
+		[_policy_panel, 660.0, 440.0],
+		[_transit_panel, 700.0, 500.0],
+		[_ms_popup, 540.0, 450.0],
+		[_backup_modal, 560.0, 510.0],
+	]
+	for spec in modal_specs:
+		var mp: PanelContainer = spec[0]
+		if mp != null:
+			var w: float = minf(float(spec[1]), max_mw)
+			var h: float = minf(float(spec[2]), max_mh)
+			mp.offset_left = -w * 0.5
+			mp.offset_right = w * 0.5
+			mp.offset_top = -h * 0.5
+			mp.offset_bottom = h * 0.5
+	var side_h: float = maxf(200.0, vp.y - 64.0 - 108.0)
+	if _menu_scroll != null:
+		_menu_scroll.custom_minimum_size.y = minf(540.0, maxf(140.0, side_h - 32.0))
+		if _menu_panel != null:
+			_menu_panel.reset_size()
+	if _dist_panel != null:
+		_dist_panel.offset_bottom = 64.0 + minf(560.0, side_h)
+		if _dist_scroll != null:
+			_dist_scroll.custom_minimum_size.y = maxf(120.0, minf(540.0, side_h - 24.0))
+	if _sim_panel != null:
+		_sim_panel.offset_right = 14.0 + minf(518.0, maxf(340.0, vp.x - 28.0))
+		_sim_panel.offset_bottom = 64.0 + minf(556.0, side_h)
+	if _iv_scroll != null:
+		_iv_scroll.custom_minimum_size = Vector2(296.0, minf(390.0, maxf(140.0, side_h - 46.0)))
+		if _iv_panel != null:
+			_iv_panel.reset_size()
+	if _ms_scroll != null:
+		_ms_scroll.custom_minimum_size = Vector2(336.0, minf(440.0, maxf(140.0, side_h - 90.0)))
+		if _ms_panel != null:
+			_ms_panel.reset_size()
+	if _tut_scroll != null:
+		_tut_scroll.custom_minimum_size = Vector2(356.0, minf(310.0, maxf(100.0, side_h - 140.0)))
+		if _tut_panel != null:
+			_tut_panel.reset_size()
+	if _insp != null:
+		var insp_h: float = minf(360.0, maxf(210.0, vp.y - 180.0))
+		_insp.offset_top = -insp_h * 0.5
+		_insp.offset_bottom = insp_h * 0.5
+		if _insp_scroll != null:
+			_insp_scroll.custom_minimum_size.y = maxf(70.0, insp_h - 150.0)
+	_sync_tray_scroll_size(vp)
+
 func _fit_panel(p: Control, vp: Vector2) -> void:
 	var sz := p.size
 	if sz.x < 1.0 or sz.y < 1.0:
@@ -762,15 +887,18 @@ func _fit_panel(p: Control, vp: Vector2) -> void:
 		var hi: float = r.end[ax]
 		var full: float = vp[ax]
 		var ctr := (lo + hi) * 0.5
-		if absf(ctr - full * 0.5) < full * 0.08 and (lo < FIT_MARGIN or hi > full - FIT_MARGIN or sz[ax] > full * 0.5):
+		var centered_anchor: bool = (is_equal_approx(p.anchor_left, 0.5) and is_equal_approx(p.anchor_right, 0.5)) if ax == 0 else (is_equal_approx(p.anchor_top, 0.5) and is_equal_approx(p.anchor_bottom, 0.5))
+		if centered_anchor or (absf(ctr - full * 0.5) < full * 0.08 and (lo < FIT_MARGIN or hi > full - FIT_MARGIN or sz[ax] > full * 0.5)):
 			piv[ax] = sz[ax] * 0.5
-			avail[ax] = 2.0 * minf(ctr - FIT_MARGIN, full - FIT_MARGIN - ctr)
+			avail[ax] = maxf(40.0, 2.0 * minf(ctr - FIT_MARGIN, full - FIT_MARGIN - ctr))
 		elif lo < full * 0.25 or hi < full * 0.75:
+			var eff_lo: float = maxf(lo, FIT_MARGIN)
 			piv[ax] = 0.0
-			avail[ax] = full - FIT_MARGIN - lo
+			avail[ax] = maxf(40.0, full - FIT_MARGIN - eff_lo)
 		else:
+			var eff_hi: float = minf(hi, full - FIT_MARGIN)
 			piv[ax] = sz[ax]
-			avail[ax] = hi - FIT_MARGIN
+			avail[ax] = maxf(40.0, eff_hi - FIT_MARGIN)
 	var k := minf(1.0, minf(avail.x / sz.x, avail.y / sz.y))
 	k = maxf(k, 0.45)
 	if not is_equal_approx(p.scale.x, k) or p.pivot_offset != piv:
@@ -786,7 +914,8 @@ func _build_ui() -> void:
 	_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var theme := Theme.new()
 	var font := SystemFont.new()
-	font.font_names = PackedStringArray(["Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR", "SamsungOne", "NanumGothic", "Apple SD Gothic Neo", "Segoe UI", "Roboto", "sans-serif", "DejaVu Sans"])
+	font.font_names = PackedStringArray(["Malgun Gothic", "Noto Sans CJK KR", "Noto Sans KR", "SamsungOne", "NanumGothic", "Apple SD Gothic Neo", "Segoe UI", "Roboto", "sans-serif", "Segoe UI Symbol", "Noto Sans Symbols 2", "DejaVu Sans"])
+	_ui_font = font
 	theme.default_font = font
 	theme.default_font_size = 13
 	var tip_sb := StyleBoxFlat.new()
@@ -821,60 +950,67 @@ func _build_ui() -> void:
 
 	_tooltip = _panel(Color(0.04, 0.07, 0.11, 0.95), 6, 7)
 	_tooltip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tooltip.z_index = 60
 	_tooltip_lbl = _label("", 13)
 	_tooltip.add_child(_tooltip_lbl)
 	_tooltip.visible = false
 	_root.add_child(_tooltip)
 
+	_toast_cc = CenterContainer.new()
+	_toast_cc.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	_toast_cc.offset_top = 62; _toast_cc.offset_bottom = 62
+	_toast_cc.grow_vertical = Control.GROW_DIRECTION_END
+	_toast_cc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toast_cc.z_index = 55
+	_root.add_child(_toast_cc)
 	_toast_box = VBoxContainer.new()
-	_toast_box.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	_toast_box.offset_left = -380; _toast_box.offset_right = -14; _toast_box.offset_top = 64
 	_toast_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_toast_box.alignment = BoxContainer.ALIGNMENT_BEGIN
-	_root.add_child(_toast_box)
+	_toast_box.add_theme_constant_override("separation", 6)
+	_toast_cc.add_child(_toast_box)
 
 func _build_top_left() -> void:
 	var hb := HBoxContainer.new()
 	_top_left = hb
 	hb.position = Vector2(14, 12)
 	hb.add_theme_constant_override("separation", 8)
-	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_root.add_child(hb)
+	hb.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.add_child(_reg(hb))
 	var b_iv := _icon_btn("eye", Vector2(44, 44), "정보 뷰 (I)", Color(0.06, 0.40, 0.62))
 	b_iv.pressed.connect(func(): _toggle_panel(_iv_panel))
-	hb.add_child(_reg(b_iv))
+	hb.add_child(b_iv)
 	_tut_targets["infoview"] = b_iv
 	var b_econ := _icon_btn("money", Vector2(44, 44), "예산 · 세금 (F1)")
 	b_econ.pressed.connect(func(): _toggle_panel(_econ_panel))
-	hb.add_child(_reg(b_econ))
+	hb.add_child(b_econ)
 	_tut_targets["econ"] = b_econ
 	var b_ms := _icon_btn("milestone", Vector2(44, 44), "도시 등급 (F2)")
 	b_ms.pressed.connect(func(): _toggle_panel(_ms_panel))
-	hb.add_child(_reg(b_ms))
+	hb.add_child(b_ms)
 	var b_st := _icon_btn("chart", Vector2(44, 44), "도시 통계: 인구 구조·집값·환경 (F3)")
 	b_st.pressed.connect(func(): _toggle_panel(_stats_panel))
-	hb.add_child(_reg(b_st))
+	hb.add_child(b_st)
 	_tut_targets["stats"] = b_st
 	var b_po := _icon_btn("policy", Vector2(44, 44), "정책 (P)")
 	b_po.pressed.connect(func(): _toggle_panel(_policy_panel))
-	hb.add_child(_reg(b_po))
+	hb.add_child(b_po)
 	_tut_targets["policy"] = b_po
 	var b_tr := _icon_btn("bus", Vector2(44, 44), "대중교통 노선 관리 (F4)")
 	b_tr.pressed.connect(func(): _toggle_panel(_transit_panel))
-	hb.add_child(_reg(b_tr))
+	hb.add_child(b_tr)
 	_btn_map = _icon_btn("map", Vector2(44, 44), "지도 · 토지 매입 (M)")
 	_btn_map.pressed.connect(func(): map_mode_toggled.emit())
-	hb.add_child(_reg(_btn_map))
+	hb.add_child(_btn_map)
 	var b_ai := _icon_btn("chat", Vector2(44, 44), "AI 도시계획 비서 · EXAONE·Claude·GPT·Gemini (T)", Color(0.32, 0.20, 0.55))
 	b_ai.pressed.connect(func(): ai_chat_toggled.emit())
-	hb.add_child(_reg(b_ai))
+	hb.add_child(b_ai)
 	var b_sim := _icon_btn("level", Vector2(44, 44), "도시 시뮬레이터 · What-If · 교통OD · 등시선 · 스트레스 테스트 (F6)", Color(0.08, 0.46, 0.56))
 	b_sim.pressed.connect(func(): _toggle_panel(_sim_panel))
-	hb.add_child(_reg(b_sim))
+	hb.add_child(b_sim)
 	_btn_undo = _icon_btn("undo", Vector2(44, 44), "실행 취소 (Ctrl+Z)", Color(0.30, 0.34, 0.40))
 	_btn_undo.focus_mode = Control.FOCUS_NONE
 	_btn_undo.pressed.connect(func(): undo_requested.emit())
-	hb.add_child(_reg(_btn_undo))
+	hb.add_child(_btn_undo)
 	set_undo_available(false)
 
 func set_undo_available(on: bool, label: String = "") -> void:
@@ -917,21 +1053,21 @@ func _build_top_right() -> void:
 	hb.offset_left = -170; hb.offset_right = -14; hb.offset_top = 12
 	hb.alignment = BoxContainer.ALIGNMENT_END
 	hb.add_theme_constant_override("separation", 8)
-	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_root.add_child(hb)
+	hb.mouse_filter = Control.MOUSE_FILTER_STOP
+	_root.add_child(_reg(hb))
 	_btn_light = _icon_btn("sun", Vector2(44, 44), "조명: 주간 (L)")
 	_btn_light.pressed.connect(func(): lighting_cycled.emit())
-	hb.add_child(_reg(_btn_light))
+	hb.add_child(_btn_light)
 	var b_view := _icon_btn("view", Vector2(44, 44), "광역 뷰 / 도심 뷰 (V)")
 	b_view.pressed.connect(func():
 		var sat: bool = not b_view.get_meta("sat", false)
 		b_view.set_meta("sat", sat)
 		view_preset_requested.emit("satellite" if sat else "downtown")
 	)
-	hb.add_child(_reg(b_view))
+	hb.add_child(b_view)
 	var b_menu := _icon_btn("menu", Vector2(44, 44), "메뉴")
 	b_menu.pressed.connect(func(): _toggle_panel(_menu_panel))
-	hb.add_child(_reg(b_menu))
+	hb.add_child(b_menu)
 
 func _build_dock() -> void:
 	var dock := _panel(Color(0.06, 0.09, 0.14, 0.95), 14, 8)
@@ -950,8 +1086,12 @@ func _build_dock() -> void:
 	info.custom_minimum_size.x = 170
 	hb.add_child(info)
 	_lbl_city = _label("한빛시", 15)
+	_lbl_city.clip_text = true
+	_lbl_city.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	info.add_child(_lbl_city)
 	_lbl_date = _label("1일차 · 09:00", 12, TEXT_DIM)
+	_lbl_date.clip_text = true
+	_lbl_date.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	info.add_child(_lbl_date)
 	var spd := HBoxContainer.new()
 	spd.add_theme_constant_override("separation", 4)
@@ -982,6 +1122,8 @@ func _build_dock() -> void:
 	kpi.add_child(_lbl_income)
 	_lbl_happy = _kpi_row(kpi, "happy", Color(0.55, 0.95, 0.55), "행복도")
 	_lbl_env = _label("", 11, TEXT_DIM)
+	_lbl_env.clip_text = true
+	_lbl_env.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_lbl_env.tooltip_text = "초미세먼지(PM2.5, ㎍/㎥): 좋음 ≤15 · 보통 ≤35 · 나쁨 ≤75 · 매우나쁨"
 	_lbl_env.mouse_filter = Control.MOUSE_FILTER_PASS
 	info.add_child(_lbl_env)
@@ -1079,7 +1221,7 @@ func _cat_button(icon: String, text: String) -> Button:
 func _build_tray() -> void:
 	var cc := CenterContainer.new()
 	cc.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	cc.offset_top = -246; cc.offset_bottom = -112
+	cc.offset_top = -274; cc.offset_bottom = -118
 	cc.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_root.add_child(cc)
 	_tray = _panel(PANEL_BG, 12, 8)
@@ -1093,6 +1235,8 @@ func _build_tray() -> void:
 	vb.add_child(head)
 	_tray_title = _label("", 14, Color(0.70, 0.88, 1.0))
 	_tray_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tray_title.clip_text = true
+	_tray_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	head.add_child(_tray_title)
 	_tray_opts = HBoxContainer.new()
 	_tray_opts.add_theme_constant_override("separation", 4)
@@ -1106,9 +1250,15 @@ func _build_tray() -> void:
 	_style_btn(b_hide, Color(0.16, 0.24, 0.34), 6)
 	b_hide.pressed.connect(func(): ui_clicked.emit(); set_tray_collapsed(true))
 	head.add_child(b_hide)
+	_tray_scroll = ScrollContainer.new()
+	_tray_scroll.scroll_deadzone = 12
+	_tray_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_tray_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_tray_scroll.custom_minimum_size = Vector2(260, 100)
+	vb.add_child(_tray_scroll)
 	_tray_items = HBoxContainer.new()
 	_tray_items.add_theme_constant_override("separation", 6)
-	vb.add_child(_tray_items)
+	_tray_scroll.add_child(_tray_items)
 
 	# Compact bottom pill shown when the tool menu is collapsed (on mobile, also folds away the big dock)
 	_tray_pill_cc = CenterContainer.new()
@@ -1164,7 +1314,7 @@ func set_tray_collapsed(collapsed: bool) -> void:
 			if _touch_ui:
 				_tray_pill_cc.offset_top = -52; _tray_pill_cc.offset_bottom = -10
 			else:
-				_tray_pill_cc.offset_top = -142; _tray_pill_cc.offset_bottom = -100
+				_tray_pill_cc.offset_top = -160; _tray_pill_cc.offset_bottom = -118
 		_tray_pill.visible = collapsed
 		if _tray_pill_lbl != null:
 			_tray_pill_lbl.text = "  %s" % (_active_item_label if _active_item_label != "" else _active_cat)
@@ -1195,9 +1345,12 @@ func _item_card(key: String, icon: String, name_s: String, cost_s: String, tip: 
 	vb.add_child(ic)
 	var l := _label(name_s, 12)
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.clip_text = true
 	vb.add_child(l)
 	var c := _label(cost_s, 11, Color(1.0, 0.84, 0.35))
 	c.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	c.clip_text = true
+	c.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	c.name = "Cost"
 	vb.add_child(c)
 	b.set_meta("cost_lbl", c)
@@ -1227,8 +1380,10 @@ func _select_category(cat: String) -> void:
 		_style_btn(_cat_buttons[k], ACCENT if k == cat else BTN_BG, 10)
 	_style_btn(_btn_bulldoze, Color(0.85, 0.22, 0.20) if cat == "bulldoze" else Color(0.42, 0.12, 0.14), 10)
 	for c in _tray_items.get_children():
+		_tray_items.remove_child(c)
 		c.queue_free()
 	for c in _tray_opts.get_children():
+		_tray_opts.remove_child(c)
 		c.queue_free()
 	_item_buttons.clear()
 	_opt_buttons.clear()
@@ -1458,6 +1613,7 @@ func _select_category(cat: String) -> void:
 			_add_build_card("rail_museum", "bus")
 			_add_build_card("convention", "city")
 	_refresh_item_locks()
+	_sync_tray_scroll_size(get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(1280.0, 720.0))
 
 var _last_road: String = "two_lane"
 
@@ -1513,10 +1669,10 @@ func _add_build_card(btype: String, icon: String) -> void:
 	if sp.has("radius"): tip += "\n서비스 반경 %dm" % int(sp["radius"])
 	if sp.has("gar"): tip += "\n쓰레기 처리 %d/일%s" % [int(sp["gar"]), (" · 저장 용량 %d" % int(sp["gar_store"])) if sp.has("gar_store") else ""]
 	if sp.has("sew"): tip += "\n하수 처리 %d ㎥" % int(sp["sew"])
-	if sp.get("waterfront", false): tip += "\n🌊 해안·강변 인접 배치 필수 · 컨테이너 수출·무역 수입 대폭 증가"
-	if sp.get("cargo_rail", false): tip += "\n🚂 철도 화물 분담 +22% (도로 화물트럭 정체 완화) · 수입 원가 절감"
-	if sp.get("airport", false): tip += "\n✈️ 광역 관광·무역 수입 급증 · 업무/상업 수요 촉진 · 대규모 국제행사 유치"
-	if sp.has("nimby"): tip += "\n⚠ 기피시설: 반경 %dm 지가·행복도 하락" % int(sp["nimby"])
+	if sp.get("waterfront", false): tip += "\n[해안] 해안·강변 인접 배치 필수 · 컨테이너 수출·무역 수입 대폭 증가"
+	if sp.get("cargo_rail", false): tip += "\n[화물철도] 철도 화물 분담 +22% (도로 화물트럭 정체 완화) · 수입 원가 절감"
+	if sp.get("airport", false): tip += "\n[공항] 광역 관광·무역 수입 급증 · 업무/상업 수요 촉진 · 대규모 국제행사 유치"
+	if sp.has("nimby"): tip += "\n[주의] 기피시설: 반경 %dm 지가·행복도 하락" % int(sp["nimby"])
 	tip += "\nR: 회전 · 도로 근처에서 자동 정렬"
 	var card := _item_card(btype, icon, sp["name"], "₩" + _fmt_num(sp["cost"]), tip)
 	card.set_meta("btype", btype)
@@ -1594,7 +1750,7 @@ func _refresh_item_locks() -> void:
 		b.disabled = locked
 		var cl: Label = b.get_meta("cost_lbl")
 		if locked:
-			cl.text = "잠김 · 인구 %s" % _fmt_num(CitySimulation.MILESTONES[ms]["pop"])
+			cl.text = "잠김 %s" % _fmt_num(CitySimulation.MILESTONES[ms]["pop"])
 			cl.add_theme_color_override("font_color", Color(1.0, 0.5, 0.45))
 		else:
 			cl.text = b.get_meta("cost_text")
@@ -1612,11 +1768,20 @@ func _build_infoview_panel() -> void:
 	vb.add_theme_constant_override("separation", 6)
 	_iv_panel.add_child(vb)
 	vb.add_child(_label("정보 뷰", 14, Color(0.70, 0.88, 1.0)))
+	_iv_scroll = ScrollContainer.new()
+	_iv_scroll.scroll_deadzone = 12
+	_iv_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_iv_scroll.custom_minimum_size = Vector2(296, 390)
+	vb.add_child(_iv_scroll)
+	var iv_inner := VBoxContainer.new()
+	iv_inner.add_theme_constant_override("separation", 6)
+	iv_inner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_iv_scroll.add_child(iv_inner)
 	var grid := GridContainer.new()
 	grid.columns = 4
 	grid.add_theme_constant_override("h_separation", 5)
 	grid.add_theme_constant_override("v_separation", 5)
-	vb.add_child(grid)
+	iv_inner.add_child(grid)
 	for it in INFOVIEWS:
 		var b := Button.new()
 		b.button_down.connect(func(): ui_clicked.emit())
@@ -1643,8 +1808,8 @@ func _build_infoview_panel() -> void:
 		grid.add_child(b)
 	_iv_legend = _label("", 12, TEXT_DIM)
 	_iv_legend.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_iv_legend.custom_minimum_size = Vector2(280, 0)
-	vb.add_child(_iv_legend)
+	_iv_legend.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	iv_inner.add_child(_iv_legend)
 
 func set_active_infoview(key: String) -> void:
 	_active_iv = key
@@ -1658,7 +1823,7 @@ func set_active_infoview(key: String) -> void:
 func _build_econ_panel() -> void:
 	_econ_panel = _panel()
 	_econ_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_econ_panel.offset_left = -340; _econ_panel.offset_right = 340; _econ_panel.offset_top = -330; _econ_panel.offset_bottom = 300
+	_econ_panel.offset_left = -340; _econ_panel.offset_right = 340; _econ_panel.offset_top = -280; _econ_panel.offset_bottom = 280
 	_econ_panel.visible = false
 	_root.add_child(_reg(_econ_panel))
 	var vb := VBoxContainer.new()
@@ -1678,13 +1843,28 @@ func _build_econ_panel() -> void:
 	tabs.add_theme_constant_override("separation", 6)
 	vb.add_child(tabs)
 	var outer := vb
+	_econ_main_scroll = ScrollContainer.new()
+	_econ_main_scroll.scroll_deadzone = 12
+	_econ_main_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_econ_main_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_econ_main_scroll.custom_minimum_size = Vector2(0, 80)
+	outer.add_child(_econ_main_scroll)
 	vb = VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 6)
-	outer.add_child(vb)
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_econ_main_scroll.add_child(vb)
+	_econ_bud_scroll = ScrollContainer.new()
+	_econ_bud_scroll.scroll_deadzone = 12
+	_econ_bud_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_econ_bud_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_econ_bud_scroll.custom_minimum_size = Vector2(0, 80)
+	_econ_bud_scroll.visible = false
+	outer.add_child(_econ_bud_scroll)
 	var bvb := VBoxContainer.new()
 	bvb.add_theme_constant_override("separation", 5)
+	bvb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bvb.visible = false
-	outer.add_child(bvb)
+	_econ_bud_scroll.add_child(bvb)
 	_econ_budget_box = bvb
 	var tab_main := Button.new()
 	var tab_bud := Button.new()
@@ -1697,7 +1877,9 @@ func _build_econ_panel() -> void:
 		tabs.add_child(tb)
 	var main_vb := vb
 	var set_tab := func(budget_tab: bool):
+		_econ_main_scroll.visible = not budget_tab
 		main_vb.visible = not budget_tab
+		_econ_bud_scroll.visible = budget_tab
 		bvb.visible = budget_tab
 		_style_btn(tab_main, BTN_BG if budget_tab else ACCENT, 6)
 		_style_btn(tab_bud, ACCENT if budget_tab else BTN_BG, 6)
@@ -1746,14 +1928,21 @@ func _build_econ_panel() -> void:
 		_econ_labels["slider_" + key] = sl
 
 	_econ_labels["supply"] = _label("", 12, TEXT_DIM)
+	(_econ_labels["supply"] as Label).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	(_econ_labels["supply"] as Label).size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vb.add_child(_econ_labels["supply"])
 	_econ_labels["edu"] = _label("", 12, TEXT_DIM)
+	(_econ_labels["edu"] as Label).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	(_econ_labels["edu"] as Label).size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vb.add_child(_econ_labels["edu"])
 	_econ_labels["util"] = _label("", 12, TEXT_DIM)
+	(_econ_labels["util"] as Label).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	(_econ_labels["util"] as Label).size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vb.add_child(_econ_labels["util"])
 	vb.add_child(_label("자금 추이 (최근 40일)", 12, Color(0.70, 0.88, 1.0)))
 	_econ_graph = Control.new()
-	_econ_graph.custom_minimum_size = Vector2(620, 70)
+	_econ_graph.custom_minimum_size = Vector2(0, 70)
+	_econ_graph.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_econ_graph.draw.connect(_draw_econ_graph)
 	vb.add_child(_econ_graph)
 	# Bank (은행): credit grade and the three loan products
@@ -1797,7 +1986,7 @@ const BUDGET_COLORS := {"power": Color(1.0, 0.82, 0.25), "water": Color(0.35, 0.
 func _build_budget_tab(bvb: VBoxContainer) -> void:
 	var hint := _label("서비스별 예산 50–150%: 유지비가 비례해 변하고, 발전·처리 용량과 차량 수는 완만하게(^0.7), 서비스 반경은 √예산으로 변합니다.", 12, TEXT_DIM)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	hint.custom_minimum_size.x = 620
+	hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bvb.add_child(hint)
 	for cat in CitySimulation.BUDGET_KEYS:
 		var row := HBoxContainer.new()
@@ -1895,7 +2084,7 @@ func _refresh_econ(s: Dictionary) -> void:
 	var rail_pct := int(round(float(s.get("freight_rail_share", 0.0)) * 100.0))
 	var hub_txt := " · 철도/해운 분담 %d%% (항만 %d · 화물철도 %d · 공항 %d)" % [rail_pct, int(s.get("seaports", 0)), int(s.get("cargo_rails", 0)), int(s.get("airports", 0))]
 	var ev_d: Dictionary = s.get("active_event", {})
-	var ev_txt := ("  |  🎉 %s (남은 %d일)" % [str(ev_d.get("title", "")), int(ev_d.get("days_left", 0))]) if not ev_d.is_empty() else ""
+	var ev_txt := ("  |  %s (남은 %d일)" % [str(ev_d.get("title", "")), int(ev_d.get("days_left", 0))]) if not ev_d.is_empty() else ""
 	(_econ_labels["supply"] as Label).text = "물류: 생산 %.0f / 수요 %.0f · 충족 %d%% (수입 %.0f · 수출 %.0f)%s%s" % [s["goods_prod"], s["goods_demand"], int(s["goods_ratio"] * 100.0), s["goods_import"], s["goods_export"], hub_txt, ev_txt]
 	(_econ_labels["edu"] as Label).text = "교육: 미교육 %d%% · 초등 %d%% · 고등 %d%% · 대졸 %d%%  |  고용 %s / 노동력 %s / 일자리 %s · 실업률 %d%%" % [
 		int(s["edu_unedu"] * 100.0), int(s["edu_basic"] * 100.0), int(s["edu_well"] * 100.0), int(s["edu_high"] * 100.0),
@@ -1929,7 +2118,8 @@ func _draw_econ_graph() -> void:
 		return
 	var hist: Array = _sim.state["money_history"]
 	if hist.size() < 2:
-		g.draw_string(ThemeDB.fallback_font, Vector2(10, sz.y * 0.55), "데이터 수집 중...", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, TEXT_DIM)
+		var f: Font = _ui_font if _ui_font != null else ThemeDB.fallback_font
+		g.draw_string(f, Vector2(10, sz.y * 0.55), "데이터 수집 중...", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, TEXT_DIM)
 		return
 	var mn: float = hist.min()
 	var mx: float = hist.max()
@@ -1947,7 +2137,7 @@ func _draw_econ_graph() -> void:
 func _build_stats_panel() -> void:
 	_stats_panel = _panel()
 	_stats_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_stats_panel.offset_left = -330; _stats_panel.offset_right = 330; _stats_panel.offset_top = -270; _stats_panel.offset_bottom = 200
+	_stats_panel.offset_left = -330; _stats_panel.offset_right = 330; _stats_panel.offset_top = -240; _stats_panel.offset_bottom = 240
 	_stats_panel.visible = false
 	_root.add_child(_reg(_stats_panel))
 	var vb := VBoxContainer.new()
@@ -1961,14 +2151,25 @@ func _build_stats_panel() -> void:
 	var x := _icon_btn("bulldoze", Vector2(28, 28), "닫기", Color(0.5, 0.16, 0.18))
 	x.pressed.connect(func(): _stats_panel.visible = false)
 	head.add_child(x)
+	_stats_scroll = ScrollContainer.new()
+	_stats_scroll.scroll_deadzone = 12
+	_stats_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_stats_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_stats_scroll.custom_minimum_size = Vector2(0, 80)
+	vb.add_child(_stats_scroll)
+	var svb := VBoxContainer.new()
+	svb.add_theme_constant_override("separation", 6)
+	svb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_stats_scroll.add_child(svb)
 	_stats_lbl = _label("", 13)
 	_stats_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_stats_lbl.custom_minimum_size = Vector2(620, 0)
-	vb.add_child(_stats_lbl)
+	_stats_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	svb.add_child(_stats_lbl)
 	_stats_graph = Control.new()
-	_stats_graph.custom_minimum_size = Vector2(620, 250)
+	_stats_graph.custom_minimum_size = Vector2(0, 230)
+	_stats_graph.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_stats_graph.draw.connect(_draw_stats_graph)
-	vb.add_child(_stats_graph)
+	svb.add_child(_stats_graph)
 
 func _refresh_stats(sim: CitySimulation) -> void:
 	_stats_sim = sim
@@ -1985,15 +2186,16 @@ func _refresh_stats(sim: CitySimulation) -> void:
 	lines.append("초미세먼지 %d㎍/㎥ (%s) · 쓰레기 %d / 처리 %d (%d%%) · 하수 %d / 처리 %d ㎥ · 미처리 %d%%" % [int(s["pm25"]), CitySimulation.pm_grade(float(s["pm25"])),
 		int(s["garbage_prod"]), int(s["garbage_cap"]), int(float(s["garbage_ratio"]) * 100.0), int(s["sewage_use"]), int(s["sewage_cap"]), int(float(s["sewage_untreated"]) * 100.0)])
 	if s["flood_phase"] != "":
-		lines.append("⚠ 홍수 진행 중: 수위 +%.1fm · 침수 건물 %d동" % [float(s["flood_level"]), int(s["flood_hits"])])
+		lines.append("[경보] 홍수 진행 중: 수위 +%.1fm · 침수 건물 %d동" % [float(s["flood_level"]), int(s["flood_hits"])])
 	_stats_lbl.text = "\n".join(lines)
 	_stats_graph.queue_redraw()
 
 func _draw_series(g: Control, rect: Rect2, hist: Array, col: Color, title: String, fmt: String) -> void:
+	var f: Font = _ui_font if _ui_font != null else ThemeDB.fallback_font
 	g.draw_rect(rect, Color(0.03, 0.05, 0.08, 0.8))
-	g.draw_string(ThemeDB.fallback_font, rect.position + Vector2(6, 14), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, TEXT_DIM)
+	g.draw_string(f, rect.position + Vector2(6, 14), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, TEXT_DIM)
 	if hist.size() < 2:
-		g.draw_string(ThemeDB.fallback_font, rect.position + Vector2(6, rect.size.y * 0.6), "데이터 수집 중...", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, TEXT_DIM)
+		g.draw_string(f, rect.position + Vector2(6, rect.size.y * 0.6), "데이터 수집 중...", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, TEXT_DIM)
 		return
 	var mn: float = hist.min()
 	var mx: float = hist.max()
@@ -2004,12 +2206,13 @@ func _draw_series(g: Control, rect: Rect2, hist: Array, col: Color, title: Strin
 		var py := rect.end.y - 6.0 - (float(hist[i]) - mn) / (mx - mn) * (rect.size.y - 28.0)
 		pts.append(Vector2(px, py))
 	g.draw_polyline(pts, col, 2.0, true)
-	g.draw_string(ThemeDB.fallback_font, Vector2(rect.end.x - 90, rect.position.y + 14), fmt % float(hist[hist.size() - 1]), HORIZONTAL_ALIGNMENT_RIGHT, 84, 12, col)
+	g.draw_string(f, Vector2(rect.end.x - 90, rect.position.y + 14), fmt % float(hist[hist.size() - 1]), HORIZONTAL_ALIGNMENT_RIGHT, 84, 12, col)
 
 func _draw_stats_graph() -> void:
 	var g := _stats_graph
 	if _stats_sim == null:
 		return
+	var f: Font = _ui_font if _ui_font != null else ThemeDB.fallback_font
 	var s: Dictionary = _stats_sim.state
 	var w := g.size.x
 	var hgt := g.size.y
@@ -2018,11 +2221,11 @@ func _draw_stats_graph() -> void:
 	var x0 := 0.0
 	var bar_h := 22.0
 	for it in [["n_child", Color(0.45, 0.80, 1.0), "유소년"], ["n_work", Color(0.45, 0.88, 0.50), "생산가능"], ["n_old", Color(0.95, 0.65, 0.30), "고령"]]:
-		var f := float(s[it[0]]) / tot
-		var bw := f * w
+		var frac := float(s[it[0]]) / tot
+		var bw := frac * w
 		g.draw_rect(Rect2(x0, 0, bw, bar_h), it[1])
 		if bw > 60.0:
-			g.draw_string(ThemeDB.fallback_font, Vector2(x0 + 6, 16), "%s %d%%" % [it[2], int(f * 100.0)], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.05, 0.08, 0.12))
+			g.draw_string(f, Vector2(x0 + 6, 16), "%s %d%%" % [it[2], int(frac * 100.0)], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.05, 0.08, 0.12))
 		x0 += bw
 	var gy := bar_h + 8.0
 	var gh := hgt - gy
@@ -2049,8 +2252,14 @@ func _build_milestone_panel() -> void:
 	_ms_progress.custom_minimum_size = Vector2(330, 14)
 	_ms_progress.show_percentage = false
 	vb.add_child(_ms_progress)
+	_ms_scroll = ScrollContainer.new()
+	_ms_scroll.scroll_deadzone = 12
+	_ms_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_ms_scroll.custom_minimum_size = Vector2(336, 440)
+	vb.add_child(_ms_scroll)
 	_ms_box = VBoxContainer.new()
-	vb.add_child(_ms_box)
+	_ms_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ms_scroll.add_child(_ms_box)
 
 func _refresh_milestones() -> void:
 	for c in _ms_box.get_children():
@@ -2095,6 +2304,7 @@ func _build_menu_panel() -> void:
 	_menu_panel.visible = false
 	_root.add_child(_reg(_menu_panel))
 	var sc := ScrollContainer.new()
+	_menu_scroll = sc
 	sc.scroll_deadzone = 12
 	sc.custom_minimum_size = Vector2(350, 540)
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -2105,11 +2315,11 @@ func _build_menu_panel() -> void:
 	vb.custom_minimum_size.x = 330
 	sc.add_child(vb)
 	vb.add_child(_label("메뉴", 14, Color(0.70, 0.88, 1.0)))
-	var b_new := Button.new(); b_new.text = "새 도시 시작 (빈 땅 · ₩60,000)"; b_new.custom_minimum_size = Vector2(220, 36)
+	var b_new := Button.new(); b_new.text = "새 도시 시작 (빈 땅 · ₩60,000)"; b_new.custom_minimum_size = Vector2(220, 36); b_new.focus_mode = Control.FOCUS_NONE
 	_style_btn(b_new, Color(0.08, 0.40, 0.30))
 	b_new.pressed.connect(func(): _menu_panel.visible = false; new_city_requested.emit())
 	vb.add_child(b_new)
-	var b_demo := Button.new(); b_demo.text = "예시 도시 불러오기"; b_demo.custom_minimum_size = Vector2(220, 36)
+	var b_demo := Button.new(); b_demo.text = "예시 도시 불러오기"; b_demo.custom_minimum_size = Vector2(220, 36); b_demo.focus_mode = Control.FOCUS_NONE
 	_style_btn(b_demo, BTN_BG)
 	b_demo.pressed.connect(func(): _menu_panel.visible = false; demo_requested.emit())
 	vb.add_child(b_demo)
@@ -2117,7 +2327,7 @@ func _build_menu_panel() -> void:
 	var all_rc := RealCities.menu_cities()
 	for rid in all_rc.keys():
 		var rc: Dictionary = all_rc[rid]
-		var b_rc := Button.new(); b_rc.text = str(rc["menu"]); b_rc.custom_minimum_size = Vector2(220, 36)
+		var b_rc := Button.new(); b_rc.text = str(rc["menu"]); b_rc.custom_minimum_size = Vector2(220, 36); b_rc.focus_mode = Control.FOCUS_NONE
 		b_rc.tooltip_text = str(rc["tip"])
 		_style_btn(b_rc, Color(0.10, 0.30, 0.48))
 		b_rc.pressed.connect(func(): _menu_panel.visible = false; real_city_requested.emit(rid))
@@ -2134,11 +2344,12 @@ func _build_menu_panel() -> void:
 		bt.tooltip_text = str(tpl["tip"])
 		bt.custom_minimum_size = Vector2(158, 30)
 		bt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bt.focus_mode = Control.FOCUS_NONE
 		var tid: String = str(tpl["id"])
 		_style_btn(bt, Color(0.12, 0.34, 0.38) if tid == TerrainField.map_id else Color(0.12, 0.22, 0.34))
 		bt.pressed.connect(func(): _menu_panel.visible = false; template_map_requested.emit(tid))
 		tpl_grid.add_child(bt)
-	var b_imp := Button.new(); b_imp.text = "인앱 지도 가져오기 (높이맵 PNG · GeoJSON)"; b_imp.custom_minimum_size = Vector2(220, 32)
+	var b_imp := Button.new(); b_imp.text = "인앱 지도 가져오기 (높이맵 PNG · GeoJSON)"; b_imp.custom_minimum_size = Vector2(220, 32); b_imp.focus_mode = Control.FOCUS_NONE
 	b_imp.tooltip_text = "회색조 높이맵 PNG로 커스텀 지형을 생성하거나, GeoJSON 도로·지구 파일을 현재 도시에 바로 불러옵니다."
 	_style_btn(b_imp, Color(0.16, 0.30, 0.46))
 	b_imp.pressed.connect(func():
@@ -2146,7 +2357,7 @@ func _build_menu_panel() -> void:
 		_open_map_import_dialog()
 	)
 	vb.add_child(b_imp)
-	var b_tut := Button.new(); b_tut.text = "튜토리얼 시작 (처음 하는 분께 추천)"; b_tut.custom_minimum_size = Vector2(220, 36)
+	var b_tut := Button.new(); b_tut.text = "튜토리얼 시작 (처음 하는 분께 추천)"; b_tut.custom_minimum_size = Vector2(220, 36); b_tut.focus_mode = Control.FOCUS_NONE
 	_style_btn(b_tut, Color(0.40, 0.30, 0.06))
 	b_tut.pressed.connect(func(): _menu_panel.visible = false; tutorial_requested.emit())
 	vb.add_child(b_tut)
@@ -2157,6 +2368,7 @@ func _build_menu_panel() -> void:
 		bsc.tooltip_text = scd["brief"]
 		bsc.custom_minimum_size = Vector2(220, 32)
 		bsc.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		bsc.focus_mode = Control.FOCUS_NONE
 		_style_btn(bsc, Color(0.12, 0.22, 0.34))
 		var sid: String = scd["id"]
 		bsc.pressed.connect(func(): _menu_panel.visible = false; scenario_requested.emit(sid))
@@ -2279,7 +2491,7 @@ func _build_menu_panel() -> void:
 	ver.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ver.custom_minimum_size.x = 320
 	vb.add_child(ver)
-	var help := _label("팁: 지도(M)에서 1km 토지를 매입해 도시를 넓힐 수 있습니다. 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.\n\n조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도 · Ctrl+Z 실행 취소\n· B 철거 · I 정보뷰 · R 회전 · F1~F4 예산·등급·통계·노선\n· 차량·도로 클릭: 경로 보기·차량 추적 · Esc: 취소\n\n터치 (휴대폰·태블릿)\n· 한 손가락 드래그: 이동 (도구 선택 시 드래그 칠하기·사각형 지정)\n· 우측 ✥ 버튼: 도구 유지한 채 카메라 이동/작업 즉시 전환\n· 우측 ✓ / ↻ / 높이 버튼: 건물·도로 미리보기 확정·회전·고가/터널\n· 두 손가락 벌리기/모으기: 확대·축소 · 함께 끌기: 회전·기울기\n· 오른쪽 ✕ 버튼 / 뒤로 가기: 도구·창 닫기", 12, TEXT_DIM)
+	var help := _label("팁: 지도(M)에서 1km 토지를 매입해 도시를 넓힐 수 있습니다. 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.\n\n조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도 · Ctrl+Z 실행 취소\n· B 철거 · I 정보뷰 · R 회전 · F1~F4 예산·등급·통계·노선\n· 차량·도로 클릭: 경로 보기·차량 추적 · Esc: 취소\n\n터치 (휴대폰·태블릿)\n· 한 손가락 드래그: 이동 (도구 선택 시 드래그 칠하기·사각형 지정)\n· 우측 [이동] 버튼: 도구 유지한 채 카메라 이동/작업 즉시 전환\n· 우측 ✓ / ↻ / 높이 버튼: 건물·도로 미리보기 확정·회전·고가/터널\n· 두 손가락 벌리기/모으기: 확대·축소 · 함께 끌기: 회전·기울기\n· 오른쪽 ✕ 버튼 / 뒤로 가기: 도구·창 닫기", 12, TEXT_DIM)
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	help.custom_minimum_size.x = 320
 	vb.add_child(help)
@@ -2308,10 +2520,17 @@ func toast(text: String) -> void:
 
 func _toggle_panel(p: Control) -> void:
 	var show := not p.visible
-	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _backup_modal, _sim_panel, _sim_mini_bar]:
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _dist_panel, _backup_modal, _sim_panel, _sim_mini_bar]:
 		if other != null:
 			other.visible = false
+	for sp in _side_panels:
+		if is_instance_valid(sp):
+			sp.visible = false
 	p.visible = show
+	if show:
+		close_inspector()
+		if p in [_econ_panel, _stats_panel, _policy_panel, _transit_panel, _menu_panel] and _tut_panel != null and _tut_panel.visible:
+			set_tutorial_collapsed(true)
 	if p == _policy_panel and show:
 		_refresh_policies()
 	if p == _transit_panel and show:
@@ -2324,8 +2543,10 @@ func _toggle_panel(p: Control) -> void:
 		_refresh_milestones()
 	if p == _menu_panel and show:
 		refresh_save_slots()
-	if p == _sim_panel and show:
-		_fit_panel(_sim_panel, get_viewport().get_visible_rect().size)
+	if show:
+		var vp: Vector2 = get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(1280.0, 720.0)
+		_fit_responsive_panels(vp)
+		_fit_panel(p, vp)
 
 func toggle_infoview_panel() -> void:
 	_toggle_panel(_iv_panel)
@@ -2372,10 +2593,11 @@ var _dist_syncing: bool = false
 func _build_district_panel() -> void:
 	_dist_panel = _panel()
 	_dist_panel.anchor_left = 0.0; _dist_panel.anchor_top = 0.0
-	_dist_panel.offset_left = 14; _dist_panel.offset_top = 70; _dist_panel.offset_right = 414; _dist_panel.offset_bottom = 640
+	_dist_panel.offset_left = 14; _dist_panel.offset_top = 64; _dist_panel.offset_right = 414; _dist_panel.offset_bottom = 624
 	_dist_panel.visible = false
 	_root.add_child(_reg(_dist_panel))
 	var sc := ScrollContainer.new()
+	_dist_scroll = sc
 	sc.scroll_deadzone = 12
 	sc.custom_minimum_size = Vector2(376, 540)
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -2478,6 +2700,12 @@ static func _signed(v: int) -> String:
 
 func show_district(id: int) -> void:
 	_dist_id = id
+	if id > 0:
+		for other in [_iv_panel, _ms_panel, _sim_panel, _sim_mini_bar]:
+			if other != null:
+				other.visible = false
+		var vp: Vector2 = get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(1280.0, 720.0)
+		_fit_responsive_panels(vp)
 	_dist_panel.visible = id > 0
 	_sync_district()
 
@@ -2530,7 +2758,7 @@ func _sync_district() -> void:
 func _build_policy_panel() -> void:
 	_policy_panel = _panel()
 	_policy_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_policy_panel.offset_left = -330; _policy_panel.offset_right = 330; _policy_panel.offset_top = -260; _policy_panel.offset_bottom = 120
+	_policy_panel.offset_left = -330; _policy_panel.offset_right = 330; _policy_panel.offset_top = -220; _policy_panel.offset_bottom = 220
 	_policy_panel.visible = false
 	_root.add_child(_reg(_policy_panel))
 	var vb := VBoxContainer.new()
@@ -2544,11 +2772,18 @@ func _build_policy_panel() -> void:
 	var x := _icon_btn("bulldoze", Vector2(28, 28), "닫기", Color(0.5, 0.16, 0.18))
 	x.pressed.connect(func(): _policy_panel.visible = false)
 	head.add_child(x)
+	_policy_scroll = ScrollContainer.new()
+	_policy_scroll.scroll_deadzone = 12
+	_policy_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_policy_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_policy_scroll.custom_minimum_size = Vector2(0, 80)
+	vb.add_child(_policy_scroll)
 	var grid := GridContainer.new()
 	grid.columns = 2
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid.add_theme_constant_override("h_separation", 10)
 	grid.add_theme_constant_override("v_separation", 5)
-	vb.add_child(grid)
+	_policy_scroll.add_child(grid)
 	for k in CitySimulation.POLICIES.keys():
 		var p: Dictionary = CitySimulation.POLICIES[k]
 		var cb := CheckButton.new()
@@ -2603,6 +2838,7 @@ func _build_scenario_panels() -> void:
 	_result_panel = _panel(Color(0.05, 0.08, 0.13, 0.97), 14, 16)
 	_result_panel.set_anchors_preset(Control.PRESET_CENTER)
 	_result_panel.offset_left = -240; _result_panel.offset_right = 240; _result_panel.offset_top = -110; _result_panel.offset_bottom = 110
+	_result_panel.z_index = 45
 	_result_panel.visible = false
 	_root.add_child(_reg(_result_panel))
 	var vb := VBoxContainer.new()
@@ -2616,6 +2852,7 @@ func _build_scenario_panels() -> void:
 	var ok := Button.new()
 	ok.text = "계속 플레이"
 	ok.custom_minimum_size = Vector2(160, 36)
+	ok.focus_mode = Control.FOCUS_NONE
 	_style_btn(ok, ACCENT)
 	ok.pressed.connect(func(): _result_panel.visible = false)
 	vb.add_child(ok)
@@ -2630,7 +2867,7 @@ func refresh_scenario(sim: CitySimulation) -> void:
 		_sc_panel.visible = false
 		return
 	var sc := CitySimulation.scenario_def(sim.state["scenario"])
-	_sc_panel.visible = not _iv_panel.visible
+	_sc_panel.visible = not (_iv_panel.visible or _ms_panel.visible or (_dist_panel != null and _dist_panel.visible) or (_sim_panel != null and _sim_panel.visible) or (_sim_mini_bar != null and _sim_mini_bar.visible))
 	var lines: Array[String] = ["[시나리오] %s · 남은 기간 %d일 (%d개월)" % [sc["name"], sim.scenario_days_left(), int(ceil(float(sim.scenario_days_left()) / float(CitySimulation.DAYS_PER_MONTH)))]]
 	for g in sim.scenario_status():
 		var mark: String = {"done": "✔", "ok": "●", "pending": "○", "failed": "✖"}[g["state"]]
@@ -2699,10 +2936,20 @@ func _build_tutorial_panel() -> void:
 	_tut_prog.add_theme_stylebox_override("fill", pfg)
 	vb.add_child(_tut_prog)
 
+	_tut_scroll = ScrollContainer.new()
+	_tut_scroll.scroll_deadzone = 12
+	_tut_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_tut_scroll.custom_minimum_size = Vector2(356, 220)
+	vb.add_child(_tut_scroll)
+	var body_vb := VBoxContainer.new()
+	body_vb.add_theme_constant_override("separation", 7)
+	body_vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tut_scroll.add_child(body_vb)
+
 	# Goal summary
 	_tut_summary = _label("", 13, Color(0.92, 0.97, 1.0))
 	_tut_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	vb.add_child(_tut_summary)
+	body_vb.add_child(_tut_summary)
 
 	# Numbered step-by-step instructions (auto-switched for PC vs Mobile)
 	var step_box := PanelContainer.new()
@@ -2714,12 +2961,12 @@ func _build_tutorial_panel() -> void:
 	_tut_text = _label("", 12, Color(0.88, 0.94, 1.0))
 	_tut_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	step_box.add_child(_tut_text)
-	vb.add_child(step_box)
+	body_vb.add_child(step_box)
 
 	# Live checklist container
 	_tut_check_box = VBoxContainer.new()
 	_tut_check_box.add_theme_constant_override("separation", 4)
-	vb.add_child(_tut_check_box)
+	body_vb.add_child(_tut_check_box)
 
 	# Dynamic contextual hint/warning box (hidden when no warning)
 	_tut_hint_box = PanelContainer.new()
@@ -2732,12 +2979,12 @@ func _build_tutorial_panel() -> void:
 	_tut_hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_tut_hint_box.add_child(_tut_hint_lbl)
 	_tut_hint_box.visible = false
-	vb.add_child(_tut_hint_box)
+	body_vb.add_child(_tut_hint_box)
 
 	# Helpful tip line
 	_tut_tip_lbl = _label("", 11, Color(0.68, 0.84, 0.98))
 	_tut_tip_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	vb.add_child(_tut_tip_lbl)
+	body_vb.add_child(_tut_tip_lbl)
 
 	# 1-click helper action row (open tool / move camera to beacon)
 	var act_row := HBoxContainer.new()
@@ -2978,11 +3225,15 @@ func hide_tutorial() -> void:
 
 func close_panels() -> bool:
 	var any := false
-	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _result_panel, _ms_popup, _backup_modal, _sim_panel, _sim_mini_bar]:
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _dist_panel, _result_panel, _ms_popup, _backup_modal, _sim_panel, _sim_mini_bar]:
 		if other != null and other.visible:
 			any = true
 		if other != null:
 			other.visible = false
+	for sp in _side_panels:
+		if is_instance_valid(sp) and sp.visible:
+			any = true
+			sp.visible = false
 	return any
 
 # ---------------------------------------------------------------------------
@@ -2991,7 +3242,8 @@ func close_panels() -> bool:
 func _build_inspector() -> void:
 	_insp = _panel()
 	_insp.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
-	_insp.offset_left = -346; _insp.offset_right = -14; _insp.offset_top = -170; _insp.offset_bottom = 130
+	_insp.offset_left = -346; _insp.offset_right = -14; _insp.offset_top = -170; _insp.offset_bottom = 170
+	_insp.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	_insp.visible = false
 	_root.add_child(_reg(_insp))
 	var vb := VBoxContainer.new()
@@ -3005,6 +3257,8 @@ func _build_inspector() -> void:
 	head.add_child(_insp_icon)
 	_insp_title = _label("", 15)
 	_insp_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_insp_title.clip_text = true
+	_insp_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	head.add_child(_insp_title)
 	var x := _icon_btn("bulldoze", Vector2(26, 26), "닫기", Color(0.5, 0.16, 0.18))
 	x.pressed.connect(func(): show_inspector({}))
@@ -3015,15 +3269,22 @@ func _build_inspector() -> void:
 	_insp_bar.custom_minimum_size = Vector2(306, 10)
 	_insp_bar.show_percentage = false
 	vb.add_child(_insp_bar)
+	var isc := ScrollContainer.new()
+	_insp_scroll = isc
+	isc.scroll_deadzone = 12
+	isc.custom_minimum_size = Vector2(306, 80)
+	isc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	isc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vb.add_child(isc)
 	_insp_stats = _label("", 12, Color(0.86, 0.92, 1.0))
 	_insp_stats.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_insp_stats.custom_minimum_size.x = 306
-	vb.add_child(_insp_stats)
+	_insp_stats.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	isc.add_child(_insp_stats)
 	var act := HBoxContainer.new()
 	act.add_theme_constant_override("separation", 6)
 	vb.add_child(act)
 	_insp_extra = Button.new()
-	_insp_extra.custom_minimum_size = Vector2(96, 32)
+	_insp_extra.custom_minimum_size = Vector2(88, 32)
 	_insp_extra.focus_mode = Control.FOCUS_NONE
 	_style_btn(_insp_extra, BTN_BG)
 	_insp_extra.pressed.connect(func():
@@ -3047,7 +3308,7 @@ func _build_inspector() -> void:
 	)
 	act.add_child(_insp_extra)
 	_insp_hist = Button.new()
-	_insp_hist.custom_minimum_size = Vector2(114, 32)
+	_insp_hist.custom_minimum_size = Vector2(94, 32)
 	_insp_hist.focus_mode = Control.FOCUS_NONE
 	_style_btn(_insp_hist, BTN_BG)
 	_insp_hist.pressed.connect(func():
@@ -3063,7 +3324,7 @@ func _build_inspector() -> void:
 	act.add_child(_insp_hist)
 	_insp_reloc = Button.new()
 	_insp_reloc.text = "이전"
-	_insp_reloc.custom_minimum_size = Vector2(114, 32)
+	_insp_reloc.custom_minimum_size = Vector2(94, 32)
 	_insp_reloc.focus_mode = Control.FOCUS_NONE
 	_style_btn(_insp_reloc, Color(0.16, 0.36, 0.56))
 	_insp_reloc.tooltip_text = "건설비의 20% 비용으로 이 시설을 다른 위치로 옮깁니다"
@@ -3080,7 +3341,7 @@ func _build_inspector() -> void:
 	act.add_child(_insp_reloc)
 	_insp_del = Button.new()
 	_insp_del.text = "철거"
-	_insp_del.custom_minimum_size = Vector2(64, 32)
+	_insp_del.custom_minimum_size = Vector2(60, 32)
 	_insp_del.focus_mode = Control.FOCUS_NONE
 	_style_btn(_insp_del, Color(0.70, 0.18, 0.20))
 	_insp_del.pressed.connect(func():
@@ -3181,29 +3442,29 @@ func _refresh_inspector(b: Dictionary) -> void:
 	if b["type"] == "cargo_terminal":
 		lines.append("화물차 %d대 운행 · 수입 물류비 -30%% · 정체 시 배송 안정" % _sim.fleet.count("cargo") if _sim != null else "")
 	elif b["type"] == "cargo_rail" and _sim != null:
-		lines.append("🚂 철도 화물 분담 %d%% · 도로 트럭 정체 완화 · 일 광역무역 ₩%s" % [int(round(float(_sim.state.get("freight_rail_share", 0.0)) * 100.0)), _fmt_num(int(_sim.state.get("income_trade", 0)))])
+		lines.append("[철도] 철도 화물 분담 %d%% · 도로 트럭 정체 완화 · 일 광역무역 ₩%s" % [int(round(float(_sim.state.get("freight_rail_share", 0.0)) * 100.0)), _fmt_num(int(_sim.state.get("income_trade", 0)))])
 	elif b["type"] == "seaport" and _sim != null:
-		lines.append("🚢 국제 컨테이너 항만 · 수입한도 +20%% · 일 광역무역 ₩%s" % _fmt_num(int(_sim.state.get("income_trade", 0))))
+		lines.append("[항만] 국제 컨테이너 항만 · 수입한도 +20%% · 일 광역무역 ₩%s" % _fmt_num(int(_sim.state.get("income_trade", 0))))
 	elif b["type"] == "airport" and _sim != null:
-		lines.append("✈️ 국제·지역공항 · 일 관광 ₩%s · 광역무역 ₩%s · 소음반경 420m" % [_fmt_num(int(_sim.state.get("income_tourism", 0))), _fmt_num(int(_sim.state.get("income_trade", 0)))])
+		lines.append("[공항] 국제·지역공항 · 일 관광 ₩%s · 광역무역 ₩%s · 소음반경 420m" % [_fmt_num(int(_sim.state.get("income_tourism", 0))), _fmt_num(int(_sim.state.get("income_trade", 0)))])
 	if _sim != null:
 		var act_ev: Dictionary = _sim.state.get("active_event", {})
 		if not act_ev.is_empty() and int(act_ev.get("bid", -1)) == int(b["id"]):
-			lines.append("🎉 행사 진행 중: %s (남은 %d일 · 전력 +%.0fMW)" % [str(act_ev.get("title", "")), int(act_ev.get("days_left", 0)), float(act_ev.get("power_mw", 0.0))])
+			lines.append("[행사] 진행 중: %s (남은 %d일 · 전력 +%.0fMW)" % [str(act_ev.get("title", "")), int(act_ev.get("days_left", 0)), float(act_ev.get("power_mw", 0.0))])
 	if b["status"] == "burning" and _sim != null:
-		lines.append("🔥 화재 진행 %d초 · %s" % [int(b["burn_t"]), "소방차 출동 중" if b.has("fire_unit") and not b.get("fire_lost", false) else "출동 가능한 소방차 없음"])
+		lines.append("[화재] 진행 %d초 · %s" % [int(b["burn_t"]), "소방차 출동 중" if b.has("fire_unit") and not b.get("fire_lost", false) else "출동 가능한 소방차 없음"])
 	lines.append("전력 %s · 수도 %s%s" % ["✔" if b["has_power"] else "✖ 부족", "✔" if b["has_water"] else "✖ 부족", (" · 상품 " + ("✔" if b["has_goods"] else "✖ 부족")) if CitySimulation.is_com_type(b["type"]) else ""])
 	match str(b.get("util_why", "")):
-		"nogrid": lines.append("⚠ 전력망 미연결 — 도로가 끊겼거나 발전소와 이어지지 않았습니다 (송전선으로 연결)")
-		"pressure": lines.append("⚠ 수압 부족 — 취수장·배수지에서 관로 %.1fkm 밖 (배수지를 가까이 지으세요)" % (_sim.util.water_reach() / 1000.0))
-		"nowater_net": lines.append("⚠ 상수도망 미연결 — 이 도로망에 연결된 취수장이 없습니다 (상수도관으로 연결)")
+		"nogrid": lines.append("[주의] 전력망 미연결 — 도로가 끊겼거나 발전소와 이어지지 않았습니다 (송전선으로 연결)")
+		"pressure": lines.append("[주의] 수압 부족 — 취수장·배수지에서 관로 %.1fkm 밖 (배수지를 가까이 지으세요)" % (_sim.util.water_reach() / 1000.0))
+		"nowater_net": lines.append("[주의] 상수도망 미연결 — 이 도로망에 연결된 취수장이 없습니다 (상수도관으로 연결)")
 	if sp.get("reservoir", false):
 		lines.append("배수지: 관로 %.1fkm까지 수압 공급 %s" % [_sim.util.water_reach() / 1000.0, "✔" if float(b.get("wd", INF)) <= 0.5 else "✖ 취수장과 이어진 상수도망이 아닙니다"])
 	if float(b.get("sd", 0.0)) > _sim.util.sewer_reach() and float(CitySimulation.BUILDING_SPECS[b["type"]]["wat"]) < 0.0:
 		lines.append("하수: 물재생센터 처리 구역 밖 (미처리 방류)")
 	var probs: Array = b["problems"]
 	if probs.has("pollution"):
-		lines.append("⚠ 산업 오염 피해")
+		lines.append("[주의] 산업 오염 피해")
 	_insp_stats.text = "\n".join(lines)
 	_insp_extra.visible = true
 	_insp_extra.text = "경로 숨기기" if _insp_routes_on else "통행 경로"
@@ -3302,7 +3563,7 @@ func _refresh_citizen_inspector(p: Dictionary) -> void:
 		"거주지: %s" % str(info["home"]),
 		"%s: %s" % ["학교" if str(info["age_group"]) == "child" else ("활동지" if str(info["age_group"]) == "elderly" else "직장"), str(info["work"])],
 		"목적지: %s%s" % [str(info["dest"]), (" (약 %dm)" % int(info["dist_m"])) if int(info["dist_m"]) > 0 else ""],
-		"💬 \"%s\"" % str(info["mood"])
+		"한마디: \"%s\"" % str(info["mood"])
 	]
 	if _insp_following:
 		lines.append("카메라 추적 중 (이동/WASD·Esc로 해제)")
@@ -3358,7 +3619,7 @@ func _refresh_road_inspector(seg: Dictionary, routes_info: Dictionary) -> void:
 func _build_transit_panel() -> void:
 	_transit_panel = _panel()
 	_transit_panel.set_anchors_preset(Control.PRESET_CENTER)
-	_transit_panel.offset_left = -350; _transit_panel.offset_right = 350; _transit_panel.offset_top = -270; _transit_panel.offset_bottom = 260
+	_transit_panel.offset_left = -350; _transit_panel.offset_right = 350; _transit_panel.offset_top = -250; _transit_panel.offset_bottom = 250
 	_transit_panel.visible = false
 	_root.add_child(_reg(_transit_panel))
 	var vb := VBoxContainer.new()
@@ -3374,11 +3635,12 @@ func _build_transit_panel() -> void:
 	head.add_child(x)
 	_transit_summary = _label("", 12, TEXT_DIM)
 	_transit_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_transit_summary.custom_minimum_size.x = 640
+	_transit_summary.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vb.add_child(_transit_summary)
 	var sc := ScrollContainer.new()
+	_transit_scroll = sc
 	sc.scroll_deadzone = 12
-	sc.custom_minimum_size = Vector2(650, 410)
+	sc.custom_minimum_size = Vector2(620, 120)
 	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	vb.add_child(sc)
@@ -3473,7 +3735,7 @@ func _add_transit_row(l: Dictionary, is_metro: bool) -> void:
 	var stat_s := "%s %d곳 · %.1fkm · 일 %s명 · -₩%s" % [
 		"역" if is_metro else "정류장", n_stops, ln_km, _fmt_num(int(l.get("riders", 0))), _fmt_num(up)]
 	if not is_metro and not l.get("ok", false):
-		stat_s = "⚠ 노선 단절 · 정류장 %d곳" % n_stops
+		stat_s = "[단절] 노선 끊김 · 정류장 %d곳" % n_stops
 	var sl := _label(stat_s, 12, Color(1.0, 0.55, 0.45) if (not is_metro and not l.get("ok", false)) else TEXT_DIM)
 	sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sl.clip_text = true
@@ -3530,6 +3792,7 @@ func _build_milestone_popup() -> void:
 	_ms_popup.set_anchors_preset(Control.PRESET_CENTER)
 	_ms_popup.offset_left = -270; _ms_popup.offset_right = 270; _ms_popup.offset_top = -225; _ms_popup.offset_bottom = 225
 	_ms_popup.visible = false
+	_ms_popup.z_index = 45
 	_root.add_child(_reg(_ms_popup))
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 8)
@@ -3555,8 +3818,9 @@ func _build_milestone_popup() -> void:
 	vb.add_child(sep)
 	var sc := ScrollContainer.new()
 	sc.scroll_deadzone = 12
-	sc.custom_minimum_size = Vector2(490, 260)
+	sc.custom_minimum_size = Vector2(460, 120)
 	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	vb.add_child(sc)
 	_ms_pop_body = VBoxContainer.new()
 	_ms_pop_body.add_theme_constant_override("separation", 6)
@@ -3617,12 +3881,12 @@ func show_milestone_popup(idx: int) -> void:
 		cvb.add_child(_label(str(g[0]), 13, g[2]))
 		var body_l := _label(" · ".join(arr), 12, Color(0.90, 0.94, 0.98))
 		body_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		body_l.custom_minimum_size.x = 460
+		body_l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		cvb.add_child(body_l)
 	if not any:
 		var l := _label("새로운 도시 등급에 올랐습니다! 지원금과 확장된 토지로 도시를 더 키워 보세요.", 13, TEXT_DIM)
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		l.custom_minimum_size.x = 460
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_ms_pop_body.add_child(l)
 	_ms_popup.visible = true
 	_fit_panel(_ms_popup, get_viewport().get_visible_rect().size)
@@ -3635,6 +3899,7 @@ func _build_backup_modal() -> void:
 	_backup_modal.set_anchors_preset(Control.PRESET_CENTER)
 	_backup_modal.offset_left = -280; _backup_modal.offset_right = 280; _backup_modal.offset_top = -255; _backup_modal.offset_bottom = 255
 	_backup_modal.visible = false
+	_backup_modal.z_index = 48
 	_root.add_child(_reg(_backup_modal))
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 8)
@@ -3744,9 +4009,15 @@ func _build_backup_modal() -> void:
 func show_backup_modal() -> void:
 	if _backup_modal == null:
 		return
-	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel]:
+	for other in [_iv_panel, _econ_panel, _ms_panel, _menu_panel, _stats_panel, _policy_panel, _transit_panel, _dist_panel, _ms_popup, _result_panel, _sim_panel, _sim_mini_bar]:
 		if other != null:
 			other.visible = false
+	for sp in _side_panels:
+		if is_instance_valid(sp):
+			sp.visible = false
+	close_inspector()
+	if _tut_panel != null and _tut_panel.visible:
+		set_tutorial_collapsed(true)
 	set_backup_status("", false)
 	refresh_backup_files()
 	_backup_modal.visible = true
@@ -3809,6 +4080,7 @@ func _open_map_import_dialog() -> void:
 		_map_import_dialog.current_dir = SaveSystem.backup_dir()
 		_map_import_dialog.file_selected.connect(func(p: String): map_import_file_requested.emit(p))
 		_root.add_child(_map_import_dialog)
+		register_dialog(_map_import_dialog)
 	_map_import_dialog.popup_centered_ratio(0.72)
 
 # ---------------------------------------------------------------------------
@@ -3892,8 +4164,9 @@ func _build_sim_panel() -> void:
 	_sim_prog_box.add_child(b_stop)
 
 	var sc := ScrollContainer.new()
+	_sim_scroll = sc
 	sc.scroll_deadzone = 12
-	sc.custom_minimum_size = Vector2(490, 446)
+	sc.custom_minimum_size = Vector2(460, 120)
 	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	root_vb.add_child(sc)

@@ -19,6 +19,8 @@ var _dragging_orbit := false
 var _dragging_pan := false
 var allow_left_pan: bool = true
 var allow_right_orbit: bool = true
+var allow_page_pitch: bool = true
+var ui_block_check: Callable = Callable()
 var left_drag_moved_px: float = 0.0
 var is_multi_touching: bool = false
 var _touches: Dictionary = {}
@@ -83,23 +85,41 @@ func _notification(what: int) -> void:
 		cancel_drags()
 
 func _input(event: InputEvent) -> void:
-	# Always release lifted/canceled touches even if a HUD control consumed the event,
-	# otherwise an orphan touch entry leaves is_multi_touching stuck true on mobile.
+	# Always release lifted/canceled touches and mouse buttons even if a HUD control consumed the event,
+	# otherwise an orphan touch leaves is_multi_touching stuck true or drags stay permanently latched.
 	if event is InputEventScreenTouch:
 		var st: InputEventScreenTouch = event
 		if not st.pressed or st.canceled:
 			_touches.erase(st.index)
-			if _touches.size() < 2:
+			if _touches.size() >= 2:
+				var ks := _touches.keys()
+				var p0: Vector2 = _touches[ks[0]]
+				var p1: Vector2 = _touches[ks[1]]
+				_prev_pinch_dist = p0.distance_to(p1)
+				_prev_two_center = (p0 + p1) * 0.5
+			else:
 				_prev_pinch_dist = 0.0
 				if is_multi_touching:
 					left_drag_moved_px = 999.0
 			if _touches.is_empty():
 				is_multi_touching = false
+	elif event is InputEventMouseButton:
+		var mb: InputEventMouseButton = event
+		if not mb.pressed:
+			if mb.button_index == MOUSE_BUTTON_RIGHT:
+				_dragging_orbit = false
+			elif mb.button_index == MOUSE_BUTTON_LEFT:
+				_dragging_pan = false
+			elif mb.button_index == MOUSE_BUTTON_MIDDLE:
+				_dragging_pan = false
+				_dragging_orbit = false
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		var st: InputEventScreenTouch = event
 		if st.pressed and not st.canceled:
+			if ui_block_check.is_valid() and bool(ui_block_check.call(st.position)):
+				return
 			_touches[st.index] = st.position
 			if _touches.size() >= 2:
 				is_multi_touching = true
@@ -113,7 +133,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	elif event is InputEventScreenDrag:
 		var sd: InputEventScreenDrag = event
-		if _touches.has(sd.index) or _touches.is_empty():
+		if _touches.has(sd.index):
+			_touches[sd.index] = sd.position
+		elif _touches.is_empty() and not (ui_block_check.is_valid() and bool(ui_block_check.call(sd.position))):
 			_touches[sd.index] = sd.position
 		if _touches.size() >= 2:
 			is_multi_touching = true
@@ -183,7 +205,9 @@ func cancel_drags() -> void:
 func _process(delta: float) -> void:
 	var h := 0.0
 	var v := 0.0
-	var focus_ok := get_viewport().gui_get_focus_owner() == null and not Input.is_key_pressed(KEY_CTRL) and not Input.is_key_pressed(KEY_META)
+	var fo := get_viewport().gui_get_focus_owner()
+	var typing := (fo is LineEdit) or (fo is TextEdit)
+	var focus_ok := not typing and not Input.is_key_pressed(KEY_CTRL) and not Input.is_key_pressed(KEY_META) and not Input.is_key_pressed(KEY_ALT)
 	if focus_ok:
 		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): h -= 1.0
 		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): h += 1.0
@@ -191,10 +215,11 @@ func _process(delta: float) -> void:
 		if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): v -= 1.0
 		if Input.is_key_pressed(KEY_Q): yaw_deg += 70.0 * delta
 		if Input.is_key_pressed(KEY_E): yaw_deg -= 70.0 * delta
-		if Input.is_key_pressed(KEY_Z): distance = clampf(distance * (1.0 - 1.4 * delta), MIN_DIST, MAX_DIST)
-		if Input.is_key_pressed(KEY_X): distance = clampf(distance * (1.0 + 1.4 * delta), MIN_DIST, MAX_DIST)
-		if Input.is_key_pressed(KEY_PAGEUP): pitch_deg = clampf(pitch_deg + 40.0 * delta, 10.0, 82.0)
-		if Input.is_key_pressed(KEY_PAGEDOWN): pitch_deg = clampf(pitch_deg - 40.0 * delta, 10.0, 82.0)
+		if Input.is_key_pressed(KEY_Z): distance = clampf(distance * exp(-1.4 * delta), MIN_DIST, MAX_DIST)
+		if Input.is_key_pressed(KEY_X): distance = clampf(distance * exp(1.4 * delta), MIN_DIST, MAX_DIST)
+		if allow_page_pitch:
+			if Input.is_key_pressed(KEY_PAGEUP): pitch_deg = clampf(pitch_deg + 40.0 * delta, 10.0, 82.0)
+			if Input.is_key_pressed(KEY_PAGEDOWN): pitch_deg = clampf(pitch_deg - 40.0 * delta, 10.0, 82.0)
 
 	if absf(h) > 0.01 or absf(v) > 0.01:
 		var rad := deg_to_rad(yaw_deg)

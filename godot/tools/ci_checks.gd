@@ -1244,6 +1244,68 @@ func city_simulator_lab() -> void:
 		steps_ok and river_spot != Vector3.INF and tut_ui_open and tut_ui_fold and tut_ui_reopen and tut_ui_hide,
 		"steps=%d river=%s ui=%s/%s/%s/%s" % [t_obj.steps.size(), str(river_spot != Vector3.INF), str(tut_ui_open), str(tut_ui_fold), str(tut_ui_reopen), str(tut_ui_hide)])
 
+	# 21) v1.28.0 HUD Korean chart font, top-center toast, dialog blocking, side-panel exclusion, responsive mobile scaling & external tool sync
+	var hud_v := SkylinesHUD.new()
+	hud_v.setup(sim_tut)
+	var font_ok: bool = hud_v._ui_font != null
+	var toast_ok: bool = hud_v._toast_cc != null and hud_v._toast_box.get_parent() == hud_v._toast_cc and hud_v._toast_cc.z_index >= 50
+	var dlg := Window.new()
+	dlg.visible = true
+	hud_v.register_dialog(dlg)
+	var dlg_block_on: bool = hud_v.is_pointer_over_ui(Vector2(10.0, 10.0))
+	dlg.visible = false
+	var dlg_block_off: bool = not hud_v.is_pointer_over_ui(Vector2(10.0, 10.0))
+	var sp_dummy := Control.new()
+	sp_dummy.visible = true
+	hud_v.add_side_panel(sp_dummy)
+	var sp_closed: bool = hud_v.close_panels() and not sp_dummy.visible
+	hud_v.show_tutorial_step(1, t_obj.steps.size(), t_obj.steps[1], {})
+	hud_v._toggle_panel(hud_v._stats_panel)
+	var tut_auto_fold: bool = hud_v._stats_panel.visible and not hud_v._tut_panel.visible and hud_v._tut_mini.visible
+	hud_v._toggle_panel(hud_v._econ_panel)
+	var mutual_excl: bool = hud_v._econ_panel.visible and not hud_v._stats_panel.visible
+	hud_v._fit_responsive_panels(Vector2(800.0, 430.0))
+	hud_v._econ_panel.size = Vector2(hud_v._econ_panel.offset_right - hud_v._econ_panel.offset_left, hud_v._econ_panel.offset_bottom - hud_v._econ_panel.offset_top)
+	hud_v._econ_panel.position = Vector2((800.0 - hud_v._econ_panel.size.x) * 0.5, (430.0 - hud_v._econ_panel.size.y) * 0.5)
+	hud_v._fit_panel(hud_v._econ_panel, Vector2(800.0, 430.0))
+	var econ_h: float = hud_v._econ_panel.size.y
+	var econ_sy: float = hud_v._econ_panel.scale.y
+	var mob_fit_ok: bool = econ_h <= 422.0 and econ_sy >= 0.75
+	hud_v.begin_external_tool("relocate", "school")
+	var ext_tool_ok: bool = hud_v._cur_tool == "relocate" and hud_v._cur_sub == "school"
+	dlg.free()
+	hud_v.free()
+	check("hud.v128_layout_fonts_and_panel_excl",
+		font_ok and toast_ok and dlg_block_on and dlg_block_off and sp_closed and tut_auto_fold and mutual_excl and mob_fit_ok and ext_tool_ok,
+		"font=%s toast=%s dlg=%s/%s sp=%s tut=%s excl=%s fit=%s(h=%.0f,k=%.2f) ext=%s" % [
+			str(font_ok), str(toast_ok), str(dlg_block_on), str(dlg_block_off),
+			str(sp_closed), str(tut_auto_fold), str(mutual_excl), str(mob_fit_ok),
+			econ_h, econ_sy, str(ext_tool_ok)])
+
+	# 22) v1.28.0 mobile_simple chunked InfoView MultiMesh & hover highlight fallback
+	var rend_ms := CityRenderer.new()
+	rend_ms._ready()
+	rend_ms.B.mobile_simple = true
+	rend_ms.rebuild_world(sim_tr)
+	var chunk_cnt: int = rend_ms._schunk_of.size()
+	rend_ms.set_infoview("power", sim_tr)
+	var iv_on_ok: bool = rend_ms._chunk_iv_mmi != null and rend_ms._chunk_iv_mmi.visible and rend_ms._chunk_iv_mmi.multimesh != null and rend_ms._chunk_iv_mmi.multimesh.instance_count == chunk_cnt
+	rend_ms.set_infoview("none", sim_tr)
+	var iv_off_ok: bool = rend_ms._chunk_iv_mmi != null and not rend_ms._chunk_iv_mmi.visible
+	var hv_on_ok := false
+	var hv_off_ok := false
+	if chunk_cnt > 0:
+		var bid0: int = int(rend_ms._schunk_of.keys()[0])
+		rend_ms.set_hover(sim_tr, bid0, -1)
+		hv_on_ok = rend_ms._hover_box != null and rend_ms._hover_box.visible
+		rend_ms.clear_hover(sim_tr)
+		hv_off_ok = rend_ms._hover_box != null and not rend_ms._hover_box.visible
+	rend_ms.free()
+	check("renderer.v128_mobile_simple_infoview_and_hover",
+		chunk_cnt > 0 and iv_on_ok and iv_off_ok and hv_on_ok and hv_off_ok,
+		"chunks=%d iv=%s/%s hover=%s/%s" % [chunk_cnt, str(iv_on_ok), str(iv_off_ok), str(hv_on_ok), str(hv_off_ok)])
+
+
 
 
 

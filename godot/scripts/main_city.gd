@@ -114,6 +114,9 @@ var _sim_diff_metric: String = ""
 var _sim_od_on: bool = false
 var _iso_mode: String = ""
 var _iso_minutes: float = 30.0
+var _left_pressed_on_world: bool = false
+var _staged_retap_pending: bool = false
+var _staged_press_pos: Vector2 = Vector2.ZERO
 # MV_PROFILE=1: per-section frame cost report every 5 s (--speed=N also sets the sim speed for profiling)
 var _prof: bool = OS.has_environment("MV_PROFILE")
 var _prof_acc: Dictionary = {}
@@ -160,6 +163,7 @@ func _ready() -> void:
 	hud = SkylinesHUD.new()
 	add_child(hud)
 	hud.setup(sim)
+	cam.ui_block_check = func(pos: Vector2) -> bool: return hud != null and hud.is_pointer_over_ui(pos)
 	sim_lab = SimLab.new()
 	# AI city-planning assistant (EXAONE / Claude / GPT / Gemini): agent + chat panel
 	ai_agent = CityAIAgent.new()
@@ -249,6 +253,7 @@ func _ready() -> void:
 		if sim.can_relocate(b):
 			_relocate_bid = bid
 			_build_yaw = float(b["yaw"])
+			hud.begin_external_tool("relocate", str(b["type"]))
 			_on_tool_selected("relocate", str(b["type"]))
 			hud.toast("%s 이전할 위치를 클릭하세요 (R: 회전 · 우클릭/Esc: 취소)" % CitySimulation.BUILDING_SPECS[b["type"]]["name"])
 	)
@@ -569,7 +574,7 @@ func _advance_tutorial() -> void:
 		tutorial = null
 		hud.hide_tutorial()
 		renderer.clear_tutorial_beacon()
-		hud.toast("🎉 튜토리얼을 모두 마쳤습니다! 즐거운 도시 건설 되세요!")
+		hud.toast("[완료] 튜토리얼을 모두 마쳤습니다! 즐거운 도시 건설 되세요!")
 	else:
 		var fk := str(tutorial.current().get("focus_kind", ""))
 		_sync_tutorial_ui(fk == "river_spot")
@@ -793,6 +798,7 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 	_sub = sub_id
 	_touch_pan_mode = false
 	_staged_active = false
+	_staged_retap_pending = false
 	_staged_pos = Vector3.INF
 	_staged_hint_shown = false
 	_sample_h_armed = false
@@ -814,7 +820,8 @@ func _on_tool_selected(tool_mode: String, sub_id: String) -> void:
 			"pedestrian": RoadNetwork.RoadType.PEDESTRIAN
 		}.get(sub_id, RoadNetwork.RoadType.TWO_LANE)
 	cam.allow_left_pan = (_tool == "inspect") or _touch_pan_mode
-	cam.allow_right_orbit = not (_tool == "zone" or _tool == "road" or _tool == "prefab" or _tool == "relocate" or _tool == "quay" or (_tool == "terraform" and _sub == "flatten") or _is_line_tool())
+	cam.allow_right_orbit = not (_tool == "zone" or _tool == "road" or _tool == "uline" or _tool == "prefab" or _tool == "relocate" or _tool == "quay" or (_tool == "terraform" and _sub == "flatten") or _is_line_tool())
+	cam.allow_page_pitch = (_tool != "road")
 	renderer.update_road_preview([])
 	renderer.update_road_guides([])
 	renderer.set_transit_overlay(_is_line_tool() or _tool == "transit_delete" or renderer.get_info_mode() == "transit" or _map_mode)
@@ -849,24 +856,26 @@ func _sync_touch_context() -> void:
 		return
 	var can_ok := false
 	var ok_tip := "배치 확정"
-	if _line_id >= 0:
-		can_ok = true
-		ok_tip = "노선 완성"
-	elif _staged_active:
-		can_ok = true
-		ok_tip = "이 위치에 배치 확정"
-	elif _tool == "road" and _draw_has_start:
-		can_ok = true
-		ok_tip = "도로 건설 확정"
+	if not _touch_pan_mode:
+		if _line_id >= 0:
+			can_ok = true
+			ok_tip = "노선 완성"
+		elif _staged_active:
+			can_ok = true
+			ok_tip = "이 위치에 배치 확정"
+		elif _tool == "road" and _draw_has_start and _hover_valid and _hover_world.distance_to(_draw_start) > 8.0:
+			can_ok = true
+			ok_tip = "도로 건설 확정"
 	hud.set_touch_context(can_ok, ok_tip, _sample_h_armed)
 
 func _on_touch_pan_toggled(on: bool) -> void:
 	_touch_pan_mode = on
-	_end_drag_action()
+	_end_drag_action(false)
 	cam.allow_left_pan = (_tool == "inspect") or _touch_pan_mode
 	cam.cancel_drags()
+	_sync_touch_context()
 	if _touch_pan_mode:
-		hud.toast("카메라 이동 모드 — 한 손가락으로 이동 (✥ 다시 눌러 작업 복귀)")
+		hud.toast("카메라 이동 모드 — 한 손가락으로 이동 (이동 버튼 다시 눌러 작업 복귀)")
 	else:
 		hud.toast("작업 모드로 복귀")
 
@@ -1323,6 +1332,18 @@ func _prof_geo(n: Node, c: Dictionary) -> void:
 	for ch in n.get_children():
 		_prof_geo(ch, c)
 
+func _clear_hover_visuals() -> void:
+	renderer.hide_ghost()
+	renderer.hide_brush()
+	if not _marquee_active:
+		renderer.hide_marquee_box()
+	renderer.show_snap_marker(Vector3.ZERO, false)
+	if not _draw_has_start and _uline_a == Vector3.INF and _quay_a == Vector3.INF:
+		renderer.update_road_preview([])
+	renderer.update_road_guides([])
+	renderer.clear_hover(sim)
+	hud.hide_tooltip()
+
 func _update_hover() -> void:
 	if _shot_hover != Vector3.INF:
 		_mouse_pos = cam.unproject_position(_shot_hover)
@@ -1332,10 +1353,8 @@ func _update_hover() -> void:
 		_mouse_pos = get_viewport().get_mouse_position()
 	var over_ui := hud.is_pointer_over_ui(_mouse_pos)
 	if _map_mode:
-		renderer.hide_ghost()
-		renderer.hide_brush()
+		_clear_hover_visuals()
 		if over_ui:
-			hud.hide_tooltip()
 			return
 		var mh := _raycast_ground(_mouse_pos)
 		if mh["hit"]:
@@ -1350,25 +1369,23 @@ func _update_hover() -> void:
 			hud.show_tooltip(tip, _mouse_pos)
 		return
 	if _touch_pan_mode and _tool != "inspect":
-		renderer.hide_ghost()
-		renderer.hide_brush()
-		renderer.hide_marquee_box()
-		hud.hide_tooltip()
+		_clear_hover_visuals()
 		return
 	if _staged_active and _tool in ["build", "prefab", "complex", "newtown", "relocate"] and _staged_pos.is_finite():
 		_hover_valid = true
 		_hover_world = _staged_pos
+		if over_ui:
+			hud.hide_tooltip()
+			return
 	else:
 		if over_ui:
 			_hover_valid = false
-			renderer.hide_ghost()
-			renderer.hide_brush()
-			if _tool != "inspect":
-				hud.hide_tooltip()
+			_clear_hover_visuals()
 			return
 		var hit := _raycast_ground(_mouse_pos)
 		_hover_valid = hit["hit"]
 		if not _hover_valid:
+			_clear_hover_visuals()
 			return
 		_hover_world = hit["pos"]
 	match _tool:
@@ -1699,7 +1716,7 @@ func _paint_tree_stroke(target: Vector3) -> void:
 		_apply_tree_brush(p)
 	_last_paint_pos = target
 
-func _end_drag_action() -> void:
+func _end_drag_action(commit_marquee: bool = true) -> void:
 	if _marquee_active:
 		var a := _marquee_start
 		var b := _marquee_end if _marquee_end.is_finite() else _marquee_start
@@ -1709,7 +1726,7 @@ func _end_drag_action() -> void:
 		_marquee_start = Vector3.INF
 		_marquee_end = Vector3.INF
 		renderer.hide_marquee_box()
-		if a.is_finite():
+		if commit_marquee and a.is_finite():
 			var z := 0 if dezone else int(_sub)
 			var dx := absf(b.x - a.x)
 			var dz := absf(b.z - a.z)
@@ -1740,6 +1757,10 @@ func _drag_step_at(screen_pos: Vector2) -> void:
 	_hover_valid = true
 	_hover_world = hit["pos"]
 	if _staged_active and _is_touch_placement():
+		if _staged_retap_pending:
+			if screen_pos.distance_to(_staged_press_pos) <= 12.0:
+				return
+			_staged_retap_pending = false
 		_staged_pos = _hover_world
 		return
 	match _tool:
@@ -1811,7 +1832,7 @@ func _update_road_hover() -> void:
 			var g := sim.roads.snap_road_guide(ref, cursor)
 			if bool(g["snapped"]):
 				cursor = g["pos"]
-				guide_tag = " · 📐 " + str(g["label"])
+				guide_tag = " · [정렬] " + str(g["label"])
 				renderer.update_road_guides(g["guides"])
 			else:
 				renderer.update_road_guides([])
@@ -1870,12 +1891,18 @@ func _cancel_action() -> bool:
 		_finish_line()
 	elif _staged_active:
 		_staged_active = false
+		_staged_retap_pending = false
 		_staged_pos = Vector3.INF
+		_has_pointer_pos = false
+		_hover_valid = false
 		renderer.hide_ghost()
 		renderer.update_road_preview([])
+		hud.hide_tooltip()
 		_sync_touch_context()
-	elif _draw_has_start:
+	elif _draw_has_start or _uline_a != Vector3.INF or _quay_a != Vector3.INF:
 		_cancel_draw()
+	elif ai_panel != null and ai_panel.visible:
+		ai_panel.toggle(false)
 	elif hud.close_panels():
 		pass
 	elif _tool != "" and _tool != "inspect":
@@ -1898,7 +1925,9 @@ func _notification(what: int) -> void:
 				hud.open_menu()
 		NOTIFICATION_APPLICATION_PAUSED:
 			_active_touch_idx = -1
-			_end_drag_action()
+			_left_pressed_on_world = false
+			_staged_retap_pending = false
+			_end_drag_action(false)
 			# Android may kill a backgrounded app without warning: keep the city safe
 			if not _busy and sim != null:
 				_save_slot(SaveSystem.AUTO, true)
@@ -1911,10 +1940,10 @@ func _input(event: InputEvent) -> void:
 		if not st.pressed or st.canceled:
 			if st.index == _active_touch_idx or (cam != null and cam._touches.size() <= 1):
 				_active_touch_idx = -1
-				_end_drag_action()
+				_end_drag_action(not st.canceled)
 	elif event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event
-		if not mb.pressed and (mb.button_index == MOUSE_BUTTON_LEFT or (mb.button_index == MOUSE_BUTTON_RIGHT and _marquee_active and _marquee_dezone)):
+		if not mb.pressed and (mb.button_index == MOUSE_BUTTON_LEFT or (mb.button_index == MOUSE_BUTTON_RIGHT and (_painting < 0 or (_marquee_active and _marquee_dezone)))):
 			_end_drag_action()
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -1922,13 +1951,17 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventScreenTouch:
 		var st: InputEventScreenTouch = event
-		_pointer_is_touch = true
-		_has_pointer_pos = true
-		_mouse_pos = st.position
 		if st.pressed and not st.canceled:
+			if hud.is_pointer_over_ui(st.position):
+				return
+			_pointer_is_touch = true
+			_has_pointer_pos = true
+			_mouse_pos = st.position
 			if cam.is_multi_touching:
 				_active_touch_idx = -1
-				_end_drag_action()
+				_left_pressed_on_world = false
+				_staged_retap_pending = false
+				_end_drag_action(false)
 			elif _active_touch_idx < 0:
 				_active_touch_idx = st.index
 				if _tool != "inspect" and not _touch_pan_mode:
@@ -1936,11 +1969,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventScreenDrag:
 		var sd: InputEventScreenDrag = event
+		if _active_touch_idx < 0 and hud.is_pointer_over_ui(sd.position):
+			return
 		_pointer_is_touch = true
 		_has_pointer_pos = true
 		if cam.is_multi_touching:
 			_active_touch_idx = -1
-			_end_drag_action()
+			_left_pressed_on_world = false
+			_staged_retap_pending = false
+			_end_drag_action(false)
 			return
 		if _active_touch_idx < 0 or sd.index == _active_touch_idx:
 			_active_touch_idx = sd.index
@@ -1958,8 +1995,16 @@ func _unhandled_input(event: InputEvent) -> void:
 				_drag_step_at(_mouse_pos)
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_Z and (event.ctrl_pressed or event.meta_pressed):
+		var fo := get_viewport().gui_get_focus_owner()
+		if fo is LineEdit or fo is TextEdit:
+			if event.keycode == KEY_ESCAPE:
+				fo.release_focus()
+				get_viewport().set_input_as_handled()
+			return
+		if event.keycode == KEY_Z and (event.ctrl_pressed or event.meta_pressed) and not event.shift_pressed and not event.alt_pressed:
 			_undo()
+			return
+		if event.ctrl_pressed or event.alt_pressed or event.meta_pressed:
 			return
 		match event.keycode:
 			KEY_SPACE: _set_speed(0.0 if _speed_mult > 0.0 else 1.0)
@@ -1996,10 +2041,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		if not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 			_end_drag_action()
 		if cam.is_multi_touching:
+			_left_pressed_on_world = false
+			_staged_retap_pending = false
 			return
 		if _touch_pan_mode and _tool != "inspect":
 			return
 		if hud.is_pointer_over_ui(mb.position):
+			if not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+				_left_pressed_on_world = false
+				_staged_retap_pending = false
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if (_tool == "road" or _tool == "uline" or _tool == "quay") and mb.pressed:
@@ -2038,8 +2088,17 @@ func _unhandled_input(event: InputEvent) -> void:
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
 		if not mb.pressed:
+			var was_world := _left_pressed_on_world
+			_left_pressed_on_world = false
 			_end_drag_action()
-			if _tool == "inspect" and cam.left_drag_moved_px < 8.0:
+			if _staged_retap_pending:
+				_staged_retap_pending = false
+				if was_world and _staged_active and _staged_pos.is_finite() and mb.position.distance_to(_staged_press_pos) <= 14.0:
+					_execute_placement(_staged_pos)
+				return
+			if _map_mode:
+				return
+			if was_world and _tool == "inspect" and cam.left_drag_moved_px < 8.0:
 				if _iso_mode != "":
 					var ih := _raycast_ground(mb.position)
 					if ih["hit"]:
@@ -2082,6 +2141,10 @@ func _unhandled_input(event: InputEvent) -> void:
 								elif gh["hit"] and sim.districts.at(gh["pos"]) > 0:
 									hud.show_district(sim.districts.at(gh["pos"]))
 			return
+		var fo_click := get_viewport().gui_get_focus_owner()
+		if fo_click != null:
+			fo_click.release_focus()
+		_left_pressed_on_world = true
 		var hit := _raycast_ground(mb.position)
 		if not hit["hit"]:
 			return
@@ -2100,9 +2163,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		if _is_touch_placement():
 			if _staged_active and _staged_pos.is_finite():
 				var staged_sp := cam.unproject_position(_staged_pos)
-				if staged_sp.distance_to(mb.position) <= 28.0:
-					_execute_placement(_staged_pos)
+				if staged_sp.distance_to(mb.position) <= 32.0:
+					_staged_retap_pending = true
+					_staged_press_pos = mb.position
 					return
+			_staged_retap_pending = false
 			_staged_active = true
 			_staged_pos = hit["pos"]
 			_sync_touch_context()
@@ -2707,6 +2772,7 @@ func _ensure_backup_dialog() -> void:
 	_backup_file_dialog.size = Vector2i(740, 480)
 	_backup_file_dialog.file_selected.connect(_on_backup_file_chosen)
 	hud.add_child(_backup_file_dialog)
+	hud.register_dialog(_backup_file_dialog)
 
 func _on_backup_file_export() -> void:
 	if is_mobile():
@@ -4171,6 +4237,18 @@ func _parse_cli_screenshot_args() -> void:
 				for _si in range(4):
 					_advance_tutorial()   # Step 5: power (shows mobile instructions, grid check & 3D beacon)
 				cam.yaw_deg = 32.0; cam.pitch_deg = 38.0; cam.distance = 250.0
+			"--preset=v128_mobile_infoview_hud":
+				_set_infoview("power")
+				hud.set_active_infoview("power")
+				hud.toggle_infoview_panel()
+				cam.set_downtown_view()
+				cam.distance = 420.0
+			"--preset=v128_desktop_stats_no_overlap":
+				_start_tutorial()
+				_advance_tutorial()
+				hud.toggle_stats_panel()
+				hud.toast("v1.28.0 상단 중앙 알림 — 튜토리얼 자동 접힘")
+				cam.yaw_deg = 28.0; cam.pitch_deg = 38.0; cam.distance = 260.0
 	if cam.is_processing():
 		cam.snap_immediately()
 

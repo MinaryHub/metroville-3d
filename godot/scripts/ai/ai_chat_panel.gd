@@ -29,6 +29,7 @@ var _m_port: LineEdit
 var _m_token: LineEdit
 var _m_status: Label
 var _m_cmd: LineEdit
+var _has_sent: bool = false
 
 const SUGGESTIONS := ["도시 현황을 요약해 줘", "고속도로 근처에 주택가를 만들어 줘", "전력과 수도 부족을 해결해 줘", "상업·공업 지역도 균형 있게 넣어 줘", "학교·병원·공원을 배치해 줘"]
 const COLORS := {"user": "#9fd8ff", "assistant": "#ffffff", "action": "#ffd27a", "result": "#8fe39a", "error": "#ff8a80", "info": "#b0bccc"}
@@ -109,6 +110,7 @@ func setup(p_hud: SkylinesHUD, p_agent: CityAIAgent) -> void:
 	_settings.add_child(_key_hint)
 	_f_follow = CheckBox.new()
 	_f_follow.text = "AI가 작업하는 곳으로 카메라 이동"
+	_f_follow.focus_mode = Control.FOCUS_NONE
 	_f_follow.button_pressed = agent.tools.follow_camera
 	_f_follow.add_theme_font_size_override("font_size", 12)
 	_f_follow.toggled.connect(func(on): agent.tools.follow_camera = on)
@@ -135,7 +137,7 @@ func setup(p_hud: SkylinesHUD, p_agent: CityAIAgent) -> void:
 	_log.scroll_following = true
 	_log.selection_enabled = true
 	_log.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_log.custom_minimum_size = Vector2(0, 120)
+	_log.custom_minimum_size = Vector2(0, 72)
 	_log.add_theme_font_size_override("normal_font_size", 13)
 	_log.add_theme_font_size_override("bold_font_size", 13)
 	var lsb := StyleBoxFlat.new()
@@ -195,6 +197,7 @@ func attach_mcp(p_mcp: McpServer) -> void:
 	_settings.add_child(desc)
 	_m_on = CheckBox.new()
 	_m_on.text = "MCP 서버 켜기"
+	_m_on.focus_mode = Control.FOCUS_NONE
 	_m_on.button_pressed = mcp.enabled
 	_m_on.add_theme_font_size_override("font_size", 12)
 	_settings.add_child(_m_on)
@@ -275,11 +278,12 @@ func _welcome() -> void:
 	_append("info", "안녕하세요, 시장님! 원하는 도시를 말로 설명해 주시면 도로·용도지역·시설을 대신 건설합니다.")
 	if not agent.client.is_configured():
 		_append("info", "먼저 [설정]에서 %s API 키를 입력하세요. (위쪽 목록에서 EXAONE·Claude·GPT·Gemini 중 고를 수 있습니다)" % agent.client.display_name())
-	_suggest.visible = true
+	_suggest.visible = (get_viewport_rect().size.y >= 500.0)
 
 func _new_conversation() -> void:
 	if agent.busy:
 		return
+	_has_sent = false
 	agent.reset_conversation()
 	_welcome()
 
@@ -334,30 +338,44 @@ func _fetch_models() -> void:
 	_models_popup.clear()
 	for i in range(mini(ids.size(), 60)):
 		_models_popup.add_item(str(ids[i]), i)
-	_models_popup.popup(Rect2i(Vector2i(get_global_mouse_position()), Vector2i(260, 0)))
+	var mpos := get_global_mouse_position()
+	var win_sz := get_viewport().get_visible_rect().size
+	var pop_w := 260
+	var px := int(clampf(mpos.x - float(pop_w) * 0.5, 8.0, maxf(8.0, win_sz.x - float(pop_w) - 8.0)))
+	var py := int(clampf(mpos.y + 8.0, 8.0, maxf(8.0, win_sz.y - 220.0)))
+	_models_popup.popup(Rect2i(Vector2i(px, py), Vector2i(pop_w, 0)))
 
 func show_settings(on: bool) -> void:
 	_settings_box.visible = on
-	if on:
-		_suggest.visible = false
+	_suggest.visible = (not on) and (not _has_sent) and (get_viewport_rect().size.y >= 500.0)
 
 func toggle(on: bool) -> void:
+	if on and hud != null:
+		hud.close_panels()
+		hud.close_inspector()
+		hud.set_tutorial_collapsed(true)
 	visible = on
 	if on:
-		_entry.grab_focus()
+		_suggest.visible = (not _settings_box.visible) and (not _has_sent) and (get_viewport_rect().size.y >= 500.0)
+		if hud == null or not hud._touch_ui:
+			_entry.grab_focus()
 	else:
-		_entry.release_focus()
+		var fo := get_viewport().gui_get_focus_owner()
+		if fo != null and is_ancestor_of(fo):
+			fo.release_focus()
 
 func _submit(text: String) -> void:
 	text = text.strip_edges()
 	if text == "" or agent.busy:
 		return
+	_has_sent = true
 	_entry.text = ""
 	_suggest.visible = false
 	agent.send(text)
 
 func _on_log(kind: String, text: String) -> void:
 	if kind == "user":
+		_has_sent = true
 		_suggest.visible = false
 	_append(kind, text)
 
@@ -383,7 +401,7 @@ func _on_busy(b: bool) -> void:
 	_stop.visible = b
 	_status.text = ("%s 응답 대기 중…" % agent.client.display_name()) if b else ""
 	_prov.disabled = b
-	if not b and visible:
+	if not b and visible and (hud == null or not hud._touch_ui):
 		_entry.grab_focus()
 
 func _process(delta: float) -> void:
@@ -392,10 +410,12 @@ func _process(delta: float) -> void:
 		_status.text = "%s 응답 대기 중" % agent.client.display_name() + ".".repeat(1 + int(_dots_t * 2.5) % 3)
 
 func _input(event: InputEvent) -> void:
-	# Esc leaves the text box (so game shortcuts work again); T in the box is just a letter
-	if visible and _entry != null and _entry.has_focus() and event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
-		_entry.release_focus()
-		get_viewport().set_input_as_handled()
+	# Esc leaves any focused text box inside this panel (so game shortcuts work again); T in the box is just a letter
+	if visible and event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		var fo := get_viewport().gui_get_focus_owner()
+		if fo is LineEdit and is_ancestor_of(fo):
+			fo.release_focus()
+			get_viewport().set_input_as_handled()
 
 func _gui_input(event: InputEvent) -> void:
 	# keep wheel scrolling inside the panel from zooming the camera

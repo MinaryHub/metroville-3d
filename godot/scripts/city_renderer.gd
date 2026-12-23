@@ -17,6 +17,7 @@ var _transit_version: int = -1
 var _train_paths: Array = []      # [{pts: PackedVector3Array, cum: PackedFloat32Array, len, color, nodes: [MeshInstance3D]}]
 var _overlay_line_mats: Dictionary = {}
 var _sim_ref: CitySimulation
+var far := FarView.new()          # merged stand-ins for the distant city (phones, large maps)
 
 const VEH_KINDS := ["sedan", "suv", "truck", "bus", "fire", "ambulance", "police", "garbage"]
 const SVC_PAINT := {"fire": Color(0.80, 0.08, 0.06), "ambulance": Color(0.95, 0.95, 0.93), "police": Color(0.93, 0.94, 0.96), "garbage": Color(0.20, 0.55, 0.30)}
@@ -134,6 +135,8 @@ func _ready() -> void:
 	B = BuildingBuilder.new()
 	roads_root = Node3D.new(); roads_root.name = "RoadsRoot"; add_child(roads_root)
 	buildings_root = Node3D.new(); buildings_root.name = "BuildingsRoot"; add_child(buildings_root)
+	far.buildings_root = buildings_root
+	far.roads_root = roads_root
 	bshadow_root = Node3D.new(); bshadow_root.name = "BuildingShadows"; add_child(bshadow_root)
 	_shadow_mat = StandardMaterial3D.new()
 	_shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -236,6 +239,8 @@ func _process(delta: float) -> void:
 	_flush_road_areas()
 	flush_build_queue(false)
 	flush_shadow_proxies(false)
+	update_far(delta)
+	_iv_step(2500)
 	flush_usec = Time.get_ticks_usec() - ft
 	_update_street_lights(delta)
 	_update_lamp_pools(delta)
@@ -260,6 +265,12 @@ func _process(delta: float) -> void:
 			_event_beam.scale = Vector3(0.92 + 0.10 * sin(t * 2.3), 1.0, 0.92 + 0.10 * sin(t * 2.3))
 	_animate_power_flow(t)
 	_animate_tutorial_beacon(t)
+
+func update_far(delta: float, force: bool = false) -> void:
+	if not far.on:
+		return
+	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+	far.update(delta, cam.global_position if cam != null else stream_focus, force)
 
 func set_night_factor(night_val: float) -> void:
 	B.set_night_factor(night_val)
@@ -287,7 +298,23 @@ func set_street_light_budget(n: int) -> void:
 			_lamp_lights[i].visible = false
 	_lamp_timer = 1.0
 
+# Lamps come and go with their road areas: put together again at most about once a second
+var _lamps_dirty := false
+var _lamps_wait := 0.0
+
+func _collect_lamps(delta: float) -> void:
+	_lamps_wait -= delta
+	if not _lamps_dirty or (_lamps_wait > 0.0 and not _area_queue.is_empty()):
+		return
+	_lamps_dirty = false
+	_lamps_wait = 1.0
+	_lamp_pos = PackedVector3Array()
+	for lp in _chunk_lamps.values():
+		_lamp_pos.append_array(lp)
+	_pool_dirty = true
+
 func _update_street_lights(delta: float) -> void:
+	_collect_lamps(delta)
 	_lamp_timer += delta
 	if _lamp_timer < 0.25:
 		return
@@ -440,6 +467,9 @@ func rebuild_world(sim: CitySimulation) -> void:
 	_schunks.clear()
 	_schunk_of.clear()
 	_schunk_dirty.clear()
+	_sjob = {}
+	far.clear()
+	far.on = B.mobile_simple and batched_roads and sim.buildings.size() >= FarView.FROM_BUILDINGS
 	_icons.clear()
 	_rotors.clear()
 	_road_mesh_entries.clear()
@@ -460,6 +490,7 @@ func rebuild_world(sim: CitySimulation) -> void:
 	for b in sim.buildings:
 		add_building(b)
 	_flush_schunks()
+	update_far(0.0, true)
 	var t3 := Time.get_ticks_msec()
 	_zones_version = -1
 	refresh_zones(sim)
@@ -556,6 +587,9 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	_schunks.clear()
 	_schunk_of.clear()
 	_schunk_dirty.clear()
+	_sjob = {}
+	far.clear()
+	far.on = B.mobile_simple and batched_roads and sim.buildings.size() >= FarView.FROM_BUILDINGS
 	_icons.clear()
 	_rotors.clear()
 	_road_mesh_entries.clear()
@@ -568,6 +602,8 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	if sim.roads.segments.size() >= ROAD_STREAM_FROM and not OS.has_environment("MV_NO_STREAM"):
 		# metropolis maps: the roads around the camera now, the rest streams in over the next frames
 		_roads_sim = sim
+		var scam := get_viewport().get_camera_3d() if is_inside_tree() else null
+		far._cam = scam.global_position if scam != null else stream_focus
 		_sig_heads.clear()
 		_sig_dirty = true
 		_road_chunks.clear()
@@ -577,21 +613,21 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 		_node_sig = {}
 		var all_areas: Array = _roads_diff(sim.roads).keys()
 		var near: Array = []
-		var far: Array = []
+		var rest: Array = []
 		for k in all_areas:
 			if _area_dist(k, stream_focus) < road_stream_near:
 				near.append(k)
 			else:
-				far.append(k)
+				rest.append(k)
 		for i in range(0, near.size(), 48):
 			var part: Dictionary = {}
 			for k in near.slice(i, i + 48):
 				part[k] = true
-			_build_all_roads(sim.roads, part)
+			_build_areas(sim.roads, part)
 			progress.call(0.2 * float(i + 48) / float(maxi(near.size(), 1)), "도로망 생성 중… (카메라 주변 %d / %d 구역)" % [mini(i + 48, near.size()), near.size()])
 			await get_tree().process_frame
 			if gen != _world_gen: return
-		for k in far:
+		for k in rest:
 			_area_queue[k] = true
 		_queue_focus = Vector3(INF, 0, INF)
 	else:
@@ -617,6 +653,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 			slice_t = Time.get_ticks_msec()
 		add_building(list[i])
 	_flush_schunks()
+	update_far(0.0, true)
 	progress.call(0.96, "용도지역·교통 정리 중…")
 	await get_tree().process_frame
 	if gen != _world_gen: return
@@ -712,13 +749,19 @@ func request_roads_rebuild(sim: CitySimulation) -> void:
 	_roads_dirty = true
 	_roads_sim = sim
 
+# How far around the camera target roads are made (0 = everywhere); flat stand-ins are cheap and reach further
+func _stream_radius() -> float:
+	if not batched_roads or road_stream_cap <= 0.0:
+		return 0.0
+	return road_stream_cap * (2.0 if far.on else 1.0)
+
 func roads_rebuild_pending() -> bool:
 	if _roads_dirty:
 		return true
 	if _area_queue.is_empty():
 		return false
 	if batched_roads and road_stream_cap > 0.0:
-		var max_r := road_stream_cap
+		var max_r := _stream_radius()
 		for k in _area_queue.keys():
 			if _area_dist(k, stream_focus) <= max_r:
 				return true
@@ -734,6 +777,7 @@ func _flush_roads() -> void:
 
 # Rebuild queued road areas: at least one per frame, more while under the frame budget
 var _area_queue: Dictionary = {}
+const QUEUE_SLACK := 600.0     # the queue is sorted for a camera up to 300 m away: nearer areas may stand this much later
 var road_area_budget_usec: int = 8000
 # Metropolis maps stream their roads in: nearest the camera first
 const ROAD_STREAM_FROM := 6000      # segments
@@ -762,12 +806,14 @@ func flush_all_road_areas(max_areas: int = 1 << 30) -> void:
 	_flush_roads()
 	_sort_area_queue()
 	var done := 0
-	var max_r := road_stream_cap if (batched_roads and road_stream_cap > 0.0) else 0.0
+	var max_r := _stream_radius()
 	while not _area_queue.is_empty() and _roads_sim != null and done < max_areas:
 		var areas: Dictionary = {}
 		for k in _area_queue.keys():
 			if max_r > 0.0 and _area_dist(k, stream_focus) > max_r:
-				break
+				if _area_dist(k, stream_focus) > max_r + QUEUE_SLACK:
+					break
+				continue
 			areas[k] = true
 			_area_queue.erase(k)
 			if areas.size() >= mini(64, max_areas - done):
@@ -781,21 +827,29 @@ func _flush_road_areas() -> void:
 	if _roads_sim == null or _stream_hold:
 		return
 	# Mobile VRAM guard: evict far road chunks beyond the visibility range back into the queue
-	var max_r := road_stream_cap if (batched_roads and road_stream_cap > 0.0) else 0.0
+	var max_r := _stream_radius()
 	if max_r > 0.0 and _road_chunks.size() > 260:
 		var evict_r := road_stream_cap + 900.0
 		var evicted := 0
 		for k in _road_chunks.keys():
-			if _area_dist(k, stream_focus) > evict_r:
+			var ed := _area_dist(k, stream_focus)
+			# (an area still in range that cannot become a flat stand-in, like a bridge, would only be made again)
+			if ed > evict_r and (ed > max_r + 900.0 or _area_is_lite(k)):
 				var n: Node = _road_chunks[k]
 				if is_instance_valid(n):
 					n.queue_free()
 				_road_chunks.erase(k)
 				_chunk_lamps.erase(k)
+				far.drop_road_area(k)
 				_area_queue[k] = true
 				evicted += 1
 				if evicted >= 16:
 					break
+		if evicted > 0:
+			_queue_focus = Vector3(INF, 0, INF)   # put them in their place in the queue
+	if far.on:
+		_flush_far_areas(max_r)
+		return
 	if _area_queue.is_empty():
 		return
 	_sort_area_queue()
@@ -803,7 +857,9 @@ func _flush_road_areas() -> void:
 	var areas: Dictionary = {}
 	for k in _area_queue.keys():
 		if max_r > 0.0 and _area_dist(k, stream_focus) > max_r:
-			break
+			if _area_dist(k, stream_focus) > max_r + QUEUE_SLACK:
+				break
+			continue
 		areas[k] = true
 		_area_queue.erase(k)
 		if areas.size() >= _areas_per_frame:
@@ -818,6 +874,55 @@ func _flush_road_areas() -> void:
 	# plan on the larger of the average and the latest cost so one cheap area doesn't invite a big batch
 	_areas_per_frame = clampi(int(float(road_area_budget_usec) / maxf(maxf(_area_cost, per_area), 1.0)), 1, 32)
 
+# Large maps on phones: the areas around the camera in full, the others as flat stand-ins until it comes near
+var _lite_wait := 0
+
+func _flush_far_areas(max_r: float) -> void:
+	_lite_wait -= 1
+	if _lite_wait <= 0:
+		_lite_wait = 10
+		var ahead := far.lite_areas_near()
+		if not ahead.is_empty():
+			for k in ahead:
+				_area_queue[k] = true
+			_queue_focus = Vector3(INF, 0, INF)
+	if _area_queue.is_empty():
+		return
+	_sort_area_queue()
+	var t0 := Time.get_ticks_usec()
+	for k in _area_queue.keys():
+		if max_r > 0.0 and _area_dist(k, stream_focus) > max_r:
+			if _area_dist(k, stream_focus) > max_r + QUEUE_SLACK:
+				break
+			continue
+		_area_queue.erase(k)
+		_rebuild_areas(_roads_sim, {k: true})
+		if Time.get_ticks_usec() - t0 > road_area_budget_usec:
+			break
+
+func _area_is_lite(k: Vector2i) -> bool:
+	if not far.on or far.wants_roads(_road_tile(k)):
+		return false
+	for seg in _area_segs.get(k, []):
+		if seg["is_bridge"]:
+			return false   # bridge towers belong to the skyline
+	return true
+
+func _build_areas(net: RoadNetwork, areas: Dictionary) -> void:
+	if not far.on:
+		_build_all_roads(net, areas)
+		return
+	_index_areas(net)
+	var full: Dictionary = {}
+	var lite: Dictionary = {}
+	for k in areas.keys():
+		far.drop_road_area(k)
+		(lite if _area_is_lite(k) else full)[k] = true
+	if not full.is_empty():
+		_build_all_roads(net, full)
+	if not lite.is_empty():
+		_build_all_roads(net, lite, true)
+
 var _areas_per_frame: int = 1
 var _area_cost: float = 0.0
 
@@ -830,12 +935,13 @@ func _rebuild_areas(sim: CitySimulation, areas: Dictionary) -> void:
 			if is_instance_valid(n):
 				n.queue_free()
 			_road_chunks.erase(k)
+			far.drop_road_area(k)
 		_chunk_lamps.erase(k)
 	if existed:   # (areas streamed in for the first time have nothing to replace)
 		_road_mesh_entries = _road_mesh_entries.filter(func(e): return not areas.has(e.get("home", Vector2i(-99999, -99999))))
 	_hover_target = null
 	var t_rb := Time.get_ticks_usec()
-	_build_all_roads(sim.roads, areas)
+	_build_areas(sim.roads, areas)
 	if OS.has_environment("MV_PROFILE"):
 		print("ROADFLUSH areas=%d (queued %d) ms=%.0f" % [areas.size(), _area_queue.size(), (Time.get_ticks_usec() - t_rb) / 1000.0])
 	_road_flags_key = ""
@@ -869,6 +975,7 @@ func rebuild_roads(sim: CitySimulation) -> void:
 	_road_flags_key = ""
 	_hover_target = null
 	_clear_children(roads_root)
+	far.clear_roads()
 	_road_mesh_entries.clear()
 	_traffic_mesh = null
 	clear_routes()
@@ -1033,7 +1140,6 @@ var _util_status_root: Node3D
 var _util_status_sig: String = ""
 var _power_pulse_mm: MultiMesh = null
 var _power_pulse_spans: Array = []   # [[a: Vector3, b: Vector3, n_orbs: int]]
-var _power_warn_nodes: Array = []    # Array[MeshInstance3D]
 
 func refresh_utility(sim: CitySimulation) -> void:
 	if _util_root == null:
@@ -1173,7 +1279,7 @@ func refresh_utility_status(sim: CitySimulation) -> void:
 	_clear_children(_util_status_root)
 	_power_pulse_mm = null
 	_power_pulse_spans.clear()
-	_power_warn_nodes.clear()
+	var beacons: Array = [PackedFloat32Array(), PackedFloat32Array()]   # steady, blinking
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var added_ribbon := 0
@@ -1219,27 +1325,17 @@ func refresh_utility_status(sim: CitySimulation) -> void:
 			var linked: bool = bool(pst.get("a_linked", false)) if end_i == 0 else bool(pst.get("b_linked", false))
 			var live_cap := Color(0.04, 0.74, 1.0, 0.98) if is_pow_view else Color(0.25, 0.98, 1.0, 0.95)
 			var b_col := live_cap if (state_s == "live" and linked) else (Color(1.0, 0.74, 0.12, 0.96) if (state_s == "partial" and linked) else Color(1.0, 0.20, 0.16, 0.98))
-			var sph := SphereMesh.new()
-			sph.radius = (2.6 if is_pow_view else 1.8) if (not linked or state_s == "dead") else (1.8 if is_pow_view else 1.2)
-			sph.height = sph.radius * 2.0
-			var mi := MeshInstance3D.new()
-			mi.mesh = sph
-			var mat := StandardMaterial3D.new()
-			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-			mat.albedo_color = b_col
-			mat.render_priority = 5
-			mi.material_override = mat
-			mi.position = ep + Vector3(0.0, 1.4, 0.0)
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			_util_status_root.add_child(mi)
-			if state_s == "dead" or not linked:
-				_power_warn_nodes.append(mi)
+			var br := (2.6 if is_pow_view else 1.8) if (not linked or state_s == "dead") else (1.8 if is_pow_view else 1.2)
+			var bp := ep + Vector3(0.0, 1.4, 0.0)
+			(beacons[1 if state_s == "dead" or not linked else 0] as PackedFloat32Array).append_array(
+				[br, 0.0, 0.0, bp.x, 0.0, br, 0.0, bp.y, 0.0, 0.0, br, bp.z, b_col.r, b_col.g, b_col.b, b_col.a])
 		# Animated electricity pulse orbs along live lines
 		if state_s == "live":
 			var n_orbs := clampi(int(ceil(span_len / 95.0)), 2, 12)
 			_power_pulse_spans.append([a, b, n_orbs])
 			total_orbs += n_orbs
+	for bi in range(2):
+		_add_power_beacons(beacons[bi], bi == 1)
 	if added_ribbon > 0:
 		var rmat := StandardMaterial3D.new()
 		rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -1291,11 +1387,32 @@ func _animate_power_flow(t: float) -> void:
 				var p := Vector3(xz.x, TerrainField.sample_height(xz.x, xz.y) + 27.8 + sag, xz.y)
 				_power_pulse_mm.set_instance_transform(idx, Transform3D(Basis.IDENTITY, p))
 				idx += 1
-	if not _power_warn_nodes.is_empty():
-		var sc := 0.82 + 0.34 * (0.5 + 0.5 * sin(t * 5.2))
-		for mi in _power_warn_nodes:
-			if is_instance_valid(mi):
-				(mi as MeshInstance3D).scale = Vector3(sc, sc, sc)
+
+# All status beacons of one kind in a single draw; the red ones pulse in the vertex shader
+func _add_power_beacons(buf: PackedFloat32Array, blink: bool) -> void:
+	if buf.is_empty():
+		return
+	var sph := SphereMesh.new()
+	sph.radius = 1.0
+	sph.height = 2.0
+	sph.radial_segments = 16
+	sph.rings = 8
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = sph
+	mm.instance_count = buf.size() / 16
+	mm.buffer = buf
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://shaders/beacon.gdshader")
+	mat.set_shader_parameter("blink", 1.0 if blink else 0.0)
+	mat.render_priority = 5
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = "PowerWarnings" if blink else "PowerBeacons"
+	mmi.multimesh = mm
+	mmi.material_override = mat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_util_status_root.add_child(mmi)
 
 var _tut_beacon: Node3D
 var _tut_ring: MeshInstance3D
@@ -1413,20 +1530,23 @@ var flush_usec: int = 0   # time spent on queued rebuilds + shadow cells this fr
 func flush_build_queue(force: bool) -> void:
 	if gis_mode:
 		return
-	if not _schunk_dirty.is_empty():
-		_flush_schunks()
-	if _build_queue.is_empty():
-		return
 	var t0 := Time.get_ticks_usec()
+	if not _schunk_dirty.is_empty() or not _sjob.is_empty():
+		_flush_schunks(force)
+	if _build_queue.is_empty() or (not force and Time.get_ticks_usec() - t0 > build_budget_usec):
+		return
 	for bid in _build_queue.keys():
 		var b: Dictionary = _build_queue[bid]
 		_build_queue.erase(bid)
 		add_building(b)
 		if not force and Time.get_ticks_usec() - t0 > build_budget_usec:
 			break
+	if force:
+		_flush_schunks()
+		update_far(0.0, true)
 
 func pending_builds() -> int:
-	return _build_queue.size()
+	return _build_queue.size() + _schunk_dirty.size() + (0 if _sjob.is_empty() else 1)
 
 func pending_shadow_cells() -> int:
 	return _shadow_dirty.size()
@@ -1445,53 +1565,132 @@ func _simple_ok(b: Dictionary) -> bool:
 		return true
 	return B.simple and b["zoned"] and BuildingBuilder.SIMPLE_TYPES.has(b["type"])
 
-func _flush_schunks() -> void:
-	for k in _schunk_dirty.keys():
+var _sjob: Dictionary = {}          # chunk being rebuilt: {k, list, i, acc}
+
+func _chunk_size() -> float:
+	return 512.0 if B.mobile_simple else SIMPLE_CHUNK
+
+# Rebuild the chunks whose buildings changed. In play this takes a slice per frame, nearest chunk first, and the
+# old mesh stays up until its replacement is complete.
+func _flush_schunks(force: bool = true) -> void:
+	var t0 := Time.get_ticks_usec()
+	while true:
+		if _sjob.is_empty() and not _next_schunk(force):
+			break
+		var k: Vector2i = _sjob["k"]
+		var origin := Vector3((float(k.x) + 0.5) * _chunk_size(), 0.0, (float(k.y) + 0.5) * _chunk_size())
+		var list: Array = _sjob["list"]
+		var i: int = _sjob["i"]
+		B.collect_out = _sjob["acc"]   # material -> merged arrays
+		while i < list.size():
+			var b: Dictionary = list[i]
+			B.collect_xf = Transform3D(Basis(Vector3.UP, float(b["yaw"])), Vector3(b["pos"]) - origin)
+			_far_begin(b)
+			var node := B.build_building(b)
+			node.free()
+			_far_end(b, _schunk_of.get(b["id"]) == k)
+			i += 1
+			if not force and Time.get_ticks_usec() - t0 > build_budget_usec:
+				break
+		B.collect_out = null
+		_sjob["i"] = i
+		if i < list.size():
+			return
+		if not force and Time.get_ticks_usec() - t0 > build_budget_usec and not _sjob.has("wait"):
+			_sjob["wait"] = true   # the upload gets a frame of its own
+			return
+		_finish_schunk(k, _sjob["acc"], origin)
+		_sjob = {}
+		if not force:
+			return
+
+func _next_schunk(force: bool) -> bool:
+	while not _schunk_dirty.is_empty():
+		var k: Vector2i = _schunk_dirty.keys()[0]
+		if not force and _schunk_dirty.size() > 1:
+			var cs := _chunk_size()
+			var best := INF
+			for q in _schunk_dirty.keys():
+				var d := Vector2((float(q.x) + 0.5) * cs - stream_focus.x, (float(q.y) + 0.5) * cs - stream_focus.z).length_squared()
+				if d < best:
+					best = d
+					k = q
+		_schunk_dirty.erase(k)
 		var ch: Dictionary = _schunks.get(k, {})
 		if ch.is_empty():
 			continue
-		if ch["node"] != null and is_instance_valid(ch["node"]):
-			(ch["node"] as Node).queue_free()
-		ch["node"] = null
-		var members: Dictionary = ch["members"]
-		if members.is_empty():
+		if (ch["members"] as Dictionary).is_empty():
+			_drop_schunk_nodes(ch)
 			_schunks.erase(k)
+			_iv_stale = true
 			continue
-		var cs := 512.0 if B.mobile_simple else SIMPLE_CHUNK
-		var origin := Vector3((float(k.x) + 0.5) * cs, 0.0, (float(k.y) + 0.5) * cs)
-		var acc: Dictionary = {}        # material -> merged arrays
-		B.collect_out = acc
-		for b in members.values():
-			B.collect_xf = Transform3D(Basis(Vector3.UP, float(b["yaw"])), Vector3(b["pos"]) - origin)
-			var node := B.build_building(b)
-			node.free()
-		B.collect_out = null
-		var am := ArrayMesh.new()
-		for mat in acc.keys():
-			am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, BuildingBuilder.arrays_of(acc[mat]))
-			am.surface_set_material(am.get_surface_count() - 1, mat)
-		var cm := MeshInstance3D.new()
-		cm.name = "City_%d_%d" % [k.x, k.y]
-		cm.mesh = am
-		cm.position = origin
+		_sjob = {"k": k, "list": (ch["members"] as Dictionary).values(), "i": 0, "acc": {}}
+		return true
+	return false
 
-		if not shadow_proxies:
-			cm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		buildings_root.add_child(cm)
-		ch["node"] = cm
-	_schunk_dirty.clear()
-	if _info_mode != "none" and _sim_ref != null:
-		_rebuild_chunk_infoview(_sim_ref)
+func _drop_schunk_nodes(ch: Dictionary) -> void:
+	for n in [ch["node"]] + ch["old"]:
+		if n != null and is_instance_valid(n):
+			(n as Node).queue_free()
+	ch["node"] = null
+	ch["old"] = []
+
+func _finish_schunk(k: Vector2i, acc: Dictionary, origin: Vector3) -> void:
+	if not _schunks.has(k):
+		return
+	var ch: Dictionary = _schunks[k]
+	_drop_schunk_nodes(ch)
+	var am := ArrayMesh.new()
+	for mat in acc.keys():
+		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, BuildingBuilder.arrays_of(acc[mat]))
+		am.surface_set_material(am.get_surface_count() - 1, mat)
+	var cm := MeshInstance3D.new()
+	cm.name = "City_%d_%d" % [k.x, k.y]
+	cm.mesh = am
+	cm.position = origin
+	if not shadow_proxies:
+		cm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_building_parent(origin).add_child(cm)
+	ch["node"] = cm
+	_iv_stale = true
+
+func _building_parent(p: Vector3) -> Node3D:
+	return far.buildings_near(FarView.tile_at(p)) if far.on else buildings_root
+
+func _far_begin(b: Dictionary) -> void:
+	if not far.on:
+		return
+	var p: Vector3 = b["pos"]
+	B.far_on = true
+	B.far_min = 6.0
+	B.far_xf = Transform3D(Basis(Vector3.UP, float(b["yaw"])), p - FarView.origin_of(FarView.tile_at(p)))
+	B.far_out = PackedFloat32Array()
+
+func _far_end(b: Dictionary, keep: bool = true) -> void:
+	if not far.on:
+		return
+	B.far_on = false
+	if keep:
+		far.set_building(int(b["id"]), FarView.tile_at(b["pos"]), B.far_out)
 
 func add_building(b: Dictionary) -> void:
 	var t := Time.get_ticks_usec()
+	var simple := _simple_ok(b)
+	var old: Node = _bnodes.get(b["id"]) if simple else null
+	if old != null:
+		_bnodes.erase(b["id"])   # stays up until the chunk it moves into is ready
+	var far_boxes = far.parts.get(b["id"]) if simple else null
 	remove_building(b["id"])
 	t = _pa("remove", t)
-	if _simple_ok(b):
-		var cs := 512.0 if B.mobile_simple else SIMPLE_CHUNK
+	if simple:
+		var cs := _chunk_size()
 		var k := Vector2i(int(floor(b["pos"].x / cs)), int(floor(b["pos"].z / cs)))
 		if not _schunks.has(k):
-			_schunks[k] = {"members": {}, "node": null}
+			_schunks[k] = {"members": {}, "node": null, "old": []}
+		if old != null:
+			_schunks[k]["old"].append(old)
+		if far_boxes != null:
+			far.set_building(b["id"], FarView.tile_at(b["pos"]), far_boxes)
 		_schunks[k]["members"][b["id"]] = b
 		_schunk_of[b["id"]] = k
 		_schunk_dirty[k] = true
@@ -1499,7 +1698,9 @@ func add_building(b: Dictionary) -> void:
 		_clear_trees_circle(b["pos"], Vector2(b["w"], b["d"]).length() * 0.5 + 2.0)
 		_update_icon(b)
 		return
+	_far_begin(b)
 	var node := B.build_building(b)
+	_far_end(b)
 	_bsig[b["id"]] = _vis_sig(b)
 	t = _pa("build", t)
 	if bld_vis_range > 0.0 or not shadow_proxies:
@@ -1512,7 +1713,7 @@ func add_building(b: Dictionary) -> void:
 					gi.visibility_range_end_margin = 200.0
 				if not shadow_proxies:
 					gi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	buildings_root.add_child(node)
+	_building_parent(b["pos"]).add_child(node)
 	t = _pa("add_child", t)
 	_bnodes[b["id"]] = node
 	var rotor = node.get_meta("rotor") if node.has_meta("rotor") else null
@@ -1539,6 +1740,7 @@ func update_building(b: Dictionary) -> void:
 func remove_building(bid: int) -> void:
 	_build_queue.erase(bid)
 	_bsig.erase(bid)
+	far.drop_building(bid)
 	if _schunk_of.has(bid):
 		var k: Vector2i = _schunk_of[bid]
 		_schunk_of.erase(bid)
@@ -1772,6 +1974,8 @@ func set_hover(sim: CitySimulation, bid: int, seg_id: int) -> void:
 	var target: GeometryInstance3D = null
 	if bid > 0:
 		target = get_building_mesh(bid)
+		if target != null and far.on and not target.is_visible_in_tree():
+			target = null   # shown as a distant box: outline that instead
 	elif seg_id > 0:
 		for e in _road_mesh_entries:
 			if e["seg_id"] == seg_id:
@@ -2004,13 +2208,65 @@ func _apply_building_overlay(b: Dictionary) -> void:
 	var mi := get_building_mesh(b["id"])
 	if mi == null or mi == _hover_target:
 		return
-	if _info_mode == "none":
+	if _info_mode == "none" or far.on:   # (large maps on phones tint every building with a box)
 		mi.material_overlay = null
 	else:
 		mi.material_overlay = _overlay_mat(_building_overlay_color(b, _info_mode))
 
+var _iv_stale := false
+var _iv_job: Dictionary = {}    # tint boxes being recomputed: {list, i, buf}
+var _iv_msec := 0
+
+func _iv_begin(sim: CitySimulation) -> void:
+	var list: Array = []
+	for b in sim.buildings:
+		if far.on or _schunk_of.has(b["id"]):
+			list.append(b)
+	var buf := PackedFloat32Array()
+	buf.resize(list.size() * 16)
+	_iv_job = {"list": list, "i": 0, "buf": buf}
+
+func _iv_step(budget_usec: int) -> void:
+	if _iv_job.is_empty():
+		return
+	var t0 := Time.get_ticks_usec()
+	var list: Array = _iv_job["list"]
+	var buf: PackedFloat32Array = _iv_job["buf"]
+	_iv_job["buf"] = null   # (written in place)
+	var i: int = _iv_job["i"]
+	while i < list.size():
+		var b: Dictionary = list[i]
+		var bp: Vector3 = b["pos"]
+		var bh := float(b["h"])
+		var c := cos(float(b["yaw"]))
+		var s := sin(float(b["yaw"]))
+		var w := float(b["w"]) + 0.6
+		var d := float(b["d"]) + 0.6
+		var col: Color = _building_overlay_color(b, _info_mode)
+		var o := i * 16
+		buf[o] = c * w; buf[o + 2] = s * d; buf[o + 3] = bp.x
+		buf[o + 5] = bh + 0.6; buf[o + 7] = bp.y + bh * 0.5 + 0.25
+		buf[o + 8] = -s * w; buf[o + 10] = c * d; buf[o + 11] = bp.z
+		buf[o + 12] = col.r; buf[o + 13] = col.g; buf[o + 14] = col.b; buf[o + 15] = 0.68
+		i += 1
+		if i % 32 == 0 and Time.get_ticks_usec() - t0 > budget_usec:
+			break
+	_iv_job["buf"] = buf
+	_iv_job["i"] = i
+	if i < list.size():
+		return
+	_iv_job = {}
+	_iv_msec = Time.get_ticks_msec()
+	var m: MultiMesh = _chunk_iv_mmi.multimesh
+	m.instance_count = list.size()
+	if not list.is_empty():
+		m.buffer = buf
+	_chunk_iv_mmi.visible = not list.is_empty()
+
 func _rebuild_chunk_infoview(sim: CitySimulation) -> void:
-	if _info_mode == "none" or sim == null or _schunk_of.is_empty():
+	_iv_stale = false
+	_iv_job = {}
+	if _info_mode == "none" or sim == null or (_schunk_of.is_empty() and not far.on):
 		if _chunk_iv_mmi != null and is_instance_valid(_chunk_iv_mmi):
 			_chunk_iv_mmi.visible = false
 		return
@@ -2032,24 +2288,8 @@ func _rebuild_chunk_infoview(sim: CitySimulation) -> void:
 		_chunk_iv_mmi.material_override = mat
 		_chunk_iv_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(_chunk_iv_mmi)
-	var list: Array = []
-	for b in sim.buildings:
-		if _schunk_of.has(b["id"]):
-			list.append(b)
-	var m: MultiMesh = _chunk_iv_mmi.multimesh
-	m.instance_count = list.size()
-	for i in range(list.size()):
-		var b: Dictionary = list[i]
-		var bp: Vector3 = b["pos"]
-		var bh: float = float(b["h"])
-		var xf := Transform3D(
-			Basis(Vector3.UP, float(b["yaw"])).scaled(Vector3(float(b["w"]) + 0.6, bh + 0.6, float(b["d"]) + 0.6)),
-			Vector3(bp.x, bp.y + bh * 0.5 + 0.25, bp.z)
-		)
-		m.set_instance_transform(i, xf)
-		var col: Color = _building_overlay_color(b, _info_mode)
-		m.set_instance_color(i, Color(col.r, col.g, col.b, 0.68))
-	_chunk_iv_mmi.visible = not list.is_empty()
+	_iv_begin(sim)
+	_iv_step(1 << 40)
 
 func set_infoview(mode: String, sim: CitySimulation) -> void:
 	_info_mode = mode
@@ -2143,9 +2383,16 @@ func _paint_overlay(mode: String, sim: CitySimulation) -> void:
 func refresh_infoview(sim: CitySimulation) -> void:
 	if _info_mode == "none":
 		return
-	for b in sim.buildings:
-		_apply_building_overlay(b)
-	_rebuild_chunk_infoview(sim)
+	for bid in _bnodes.keys():
+		var b := sim.get_building(bid)
+		if not b.is_empty():
+			_apply_building_overlay(b)
+	# the boxes over merged chunks: recomputed a slice per frame while the last ones stay up
+	if _chunk_iv_mmi == null or not _chunk_iv_mmi.visible or sim.buildings.size() < FarView.FROM_BUILDINGS:
+		_rebuild_chunk_infoview(sim)
+	elif _iv_job.is_empty() and Time.get_ticks_msec() - _iv_msec > (400 if _iv_stale else 2500):
+		_iv_stale = false
+		_iv_begin(sim)
 	if _info_mode == "traffic":
 		set_traffic_overlay(true, sim)
 
@@ -3187,7 +3434,7 @@ func _add_landscape_mm(parent: Node3D, node_name: String, mesh: Mesh, mat: Mater
 
 # Road geometry lives in 256 m area containers. A full build fills them all; a partial build (only = set of
 # area keys) rebuilds just those areas, so editing one street in a big city costs a fraction of a full rebuild.
-func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
+func _build_all_roads(net: RoadNetwork, only: Dictionary = {}, lite: bool = false) -> void:
 	var full := only.is_empty()
 	if full:
 		_sig_heads.clear()
@@ -3246,7 +3493,8 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 	var touched: Dictionary = {}
 	for seg in segs:
 		var home := _seg_home(seg)
-		roads_root = _chunk_node(base, home)
+		if not lite:
+			roads_root = _chunk_node(base, home)
 		touched[home] = true
 		_cur_chunk = home
 		var spec: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
@@ -3264,6 +3512,16 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 			t_start = 0.0
 			t_end = 1.0
 		var trimmed_len: float = maxf(4.0, seg_len * (t_end - t_start))
+
+		if far.on:
+			far.add_road(home, _road_tile(home), net, seg, spec, t_start, t_end)
+			if lite:
+				if int(seg.get("elev", 0)) >= 0 and (spec["sidewalks"] or float(spec["asphalt_w"]) >= 9.0):
+					var detail := road_detail
+					road_detail = 0   # only the lights at night
+					_build_streetlamps(net, seg, spec, t_start, t_end)
+					road_detail = detail
+				continue
 
 		var slices: int = clampi(int(ceil(trimmed_len / 8.0)), 3, 24) if batched_roads else clampi(int(ceil(trimmed_len / 4.0)), 8, 56)
 		var base_mat: ShaderMaterial = B.mat_road[seg["type"]]
@@ -3315,6 +3573,11 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 	for hk in touched.keys():
 		if not _chunk_lamps.has(hk):
 			_chunk_lamps[hk] = PackedVector3Array()
+	if lite:
+		for hk in only.keys():
+			far.mark_lite(hk, _road_tile(hk))
+		_lamps_dirty = true
+		return
 	for node in nodes:
 		var nh := _road_key(node["pos"])
 		roads_root = _chunk_node(base, nh)
@@ -3327,7 +3590,15 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 	roads_root = base
 	for k in touched.keys():
 		var ch: Node3D = _road_chunks[k]
+		if far.on:
+			B.far_on = true
+			B.far_min = 9.0
+			B.far_xf = Transform3D(Basis(), -FarView.origin_of(_road_tile(k)))
+			B.far_out = PackedFloat32Array()
 		B.batch(ch, 1.0e6)   # one merged mesh per material in each area
+		if far.on:
+			B.far_on = false
+			far.set_road_boxes(k, _road_tile(k), B.far_out)
 		if road_vis_range > 0.0 or batched_roads or not shadow_proxies:
 			for c in ch.get_children():
 				if c is GeometryInstance3D:
@@ -3337,10 +3608,7 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 						gi.visibility_range_end_margin = 200.0
 					if batched_roads or not shadow_proxies:
 						gi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_lamp_pos = PackedVector3Array()
-	for lp in _chunk_lamps.values():
-		_lamp_pos.append_array(lp)
-	_pool_dirty = true
+	_lamps_dirty = true
 	if full:
 		_roads_diff(net)   # remember the current state for later partial rebuilds
 
@@ -3431,6 +3699,9 @@ var _node_sig: Dictionary = {}      # nid -> [signature, area]
 static func _road_key(p: Vector3) -> Vector2i:
 	return Vector2i(int(floor(p.x / ROAD_CHUNK)), int(floor(p.z / ROAD_CHUNK)))
 
+static func _road_tile(k: Vector2i) -> Vector2i:
+	return Vector2i(k.x >> 2, k.y >> 2)   # four road areas to a FarView tile
+
 static func _seg_home(seg: Dictionary) -> Vector2i:
 	var poly: Array = seg["poly"]
 	return _road_key(poly[poly.size() / 2])
@@ -3440,6 +3711,8 @@ func _chunk_node(base: Node3D, k: Vector2i) -> Node3D:
 		return _road_chunks[k]
 	var n := Node3D.new()
 	n.name = "RC_%d_%d" % [k.x, k.y]
+	if far.on:
+		base = far.roads_near(_road_tile(k))
 	base.add_child(n)
 	_road_chunks[k] = n
 	return n

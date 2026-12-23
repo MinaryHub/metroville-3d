@@ -237,6 +237,7 @@ var pose_near_r2: float = INF
 var _pose_frame: int = 0
 var rng := RandomNumberGenerator.new()
 var _maps_buf: PackedFloat32Array = PackedFloat32Array()
+var _maps_new: PackedFloat32Array = PackedFloat32Array()   # being filled by _recompute_maps
 var maps_version: int = 0
 var owned_tiles: Dictionary = {}     # Vector2i -> true
 var metro_lines: Array = []          # {id, name, color, stations: [bid]}
@@ -390,11 +391,18 @@ func is_zone_unlocked(zone: int) -> bool:
 	return zone == 0 or is_unlocked_ms(ZONE_MS[zone])
 
 func _clear_all() -> void:
+	abort_tick()
+	_live = false
+	_want_refresh = false
+	_b_rev += 1
 	roads.clear()
 	zones.clear()
 	districts.clear()
 	util.clear()
 	fleet.clear()
+	_spawn_job = null
+	_trip_pool.clear()
+	burning.clear()
 	buildings.clear()
 	_b_index.clear()
 	_b_grid.clear()
@@ -1228,8 +1236,12 @@ func _apply_level_stats(b: Dictionary) -> void:
 	b["cap_jobs"] = int(spec["jobs"] * am * (1.0 + float(lvl - 1) * jlv) * (0.6 + 0.4 * hm) * cap_mul * float(state.get("job_density", 1.0)))
 
 func _register(b: Dictionary) -> void:
+	abort_tick()
+	_b_rev += 1
 	buildings.append(b)
 	_b_index[b["id"]] = b
+	if b["status"] == "burning":
+		burning[int(b["id"])] = true
 	var gk := Vector2i(int(floor(b["pos"].x / B_GRID)), int(floor(b["pos"].z / B_GRID)))
 	if not _b_grid.has(gk):
 		_b_grid[gk] = []
@@ -1553,6 +1565,7 @@ func remove_utility_line(id: int) -> bool:
 # ---------------------------------------------------------------------------
 func ignite(b: Dictionary) -> void:
 	b["status"] = "burning"
+	burning[int(b["id"])] = true
 	b["burn_t"] = 0.0
 	b.erase("fire_lost")
 	b.erase("fire_unit")
@@ -1650,16 +1663,31 @@ func level_site(b: Dictionary) -> void:
 func _remove_building(bid: int, free_cells: bool) -> void:
 	if not _b_index.has(bid):
 		return
+	abort_tick()
+	_b_rev += 1
 	var b: Dictionary = _b_index[bid]
 	buildings.erase(b)
 	_b_index.erase(bid)
 	var gk := Vector2i(int(floor(b["pos"].x / B_GRID)), int(floor(b["pos"].z / B_GRID)))
 	if _b_grid.has(gk):
 		(_b_grid[gk] as Array).erase(b)
+	var cand_ok: bool = _cand_version == zones.version and buildings.size() > BIG_CITY
+	var freed: Array = []
 	for cid in b["cells"]:
 		if zones.cells.has(cid) and zones.cells[cid]["bid"] == bid:
 			zones.set_cell_bid(zones.cells[cid], -1)
+			freed.append(cid)
 	zones.version += 1
+	if cand_ok:
+		# the freed lots join the list of building sites (listing 100,000 cells again takes a while)
+		for cid in freed:
+			if zones.zoned_row0.has(cid):
+				var fz: int = zones.cells[cid]["zone"]
+				if fz != ZoneGrid.Zone.NONE:
+					if not _cand_cache.has(fz):
+						_cand_cache[fz] = []
+					(_cand_cache[fz] as Array).append(zones.cells[cid])
+		_cand_version = zones.version
 	if _affects_maps(b):
 		_maps_dirty = true
 	if b["type"] == "metro_station":
@@ -1672,8 +1700,15 @@ func _remove_building(bid: int, free_cells: bool) -> void:
 func _zone_candidates() -> Dictionary:
 	if _cand_version == zones.version:
 		return _cand_cache
+	var ver := zones.version
 	var by_zone: Dictionary = {}
+	var n_it := 0
 	for cid in zones.zoned_row0.keys():
+		n_it += 1
+		if n_it & 63 == 0 and over_budget():
+			await resume_tick
+			if zones.version != ver:
+				return {}   # zones were painted meanwhile: the next tick lists them again
 		var c: Dictionary = zones.cells.get(cid, {})
 		if c.is_empty() or int(c["bid"]) > 0 or int(c["zone"]) == ZoneGrid.Zone.NONE:
 			continue
@@ -1682,7 +1717,7 @@ func _zone_candidates() -> Dictionary:
 			by_zone[z] = []
 		by_zone[z].append(c)
 	_cand_cache = by_zone
-	_cand_version = zones.version
+	_cand_version = ver
 	return by_zone
 
 static func _pop_at(arr: Array, idx: int) -> void:
@@ -1757,7 +1792,7 @@ func _spawn_zoned(zone: int, fp: Array, fw: int, fd: int, instant: bool) -> Dict
 	return b
 
 func _grow_all_instant() -> void:
-	var by_zone := _zone_candidates()
+	var by_zone: Dictionary = await _zone_candidates()
 	for zone in by_zone.keys():
 		var cands: Array = by_zone[zone]
 		var guard := 0
@@ -1768,7 +1803,7 @@ func _grow_all_instant() -> void:
 func _grow(tick_dt: float) -> void:
 	if tick_dt <= 0.0:
 		return
-	var by_zone := _zone_candidates()
+	var by_zone: Dictionary = await _zone_candidates()
 	if by_zone.is_empty():
 		return
 	var dem := {
@@ -1891,7 +1926,7 @@ func _splat(key: String, pos: Vector3, radius: float, strength: float, additive:
 				continue
 			var v := strength * minf((1.0 - sqrt(d2) * inv_r) * 1.6, 1.0)
 			var i := row_off + gx
-			_maps_buf[i] = minf(1.5, _maps_buf[i] + v) if additive else maxf(_maps_buf[i], v)
+			_maps_new[i] = minf(1.5, _maps_new[i] + v) if additive else maxf(_maps_new[i], v)
 
 static func _affects_maps(b: Dictionary) -> bool:
 	var t: String = b["type"]
@@ -1899,10 +1934,18 @@ static func _affects_maps(b: Dictionary) -> bool:
 	return sp.has("svc") or t == "ind" or sp.has("nimby") or t == "incinerator" or bool(b.get("hagwon", false))
 
 func _recompute_maps() -> void:
-	_maps_buf.fill(0.0)
+	abort_tick()
+	# built in a second buffer: the city keeps reading the old maps until the new ones are complete
+	_maps_new.resize(_maps_buf.size())
+	_maps_new.fill(0.0)
+	_maps_dirty = false
+	var n_it := 0
 	var lo := Vector2(INF, INF)
 	var hi := Vector2(-INF, -INF)
 	for b in buildings:
+		n_it += 1
+		if n_it & 15 == 0 and over_budget():
+			await resume_tick
 		var bp: Vector3 = b["pos"]
 		lo = Vector2(minf(lo.x, bp.x), minf(lo.y, bp.z))
 		hi = Vector2(maxf(hi.x, bp.x), maxf(hi.y, bp.z))
@@ -1922,7 +1965,7 @@ func _recompute_maps() -> void:
 			_splat("poll", bp, float(spec.get("nimby", 240.0)), float(spec["poll"]), true)
 		if b.get("hagwon", false):
 			_splat("hakwon", bp, 300.0, 0.55, true)
-	_splat_transit()
+	await _splat_transit()
 	# Land value only needs computing over the developed footprint
 	if lo.x <= hi.x:
 		var n2 := MAP_RES * MAP_RES
@@ -1931,14 +1974,18 @@ func _recompute_maps() -> void:
 		var g0z := clampi(int((lo.y - 700.0) / MAP_CELL), 0, MAP_RES - 1)
 		var g1z := clampi(int((hi.y + 700.0) / MAP_CELL), 0, MAP_RES - 1)
 		for gz in range(g0z, g1z + 1):
+			if over_budget():
+				await resume_tick
 			for gx in range(g0x, g1x + 1):
 				var i := gz * MAP_RES + gx
-				var v := 12.0 + 13.0 * minf(_maps_buf[i], 1.0) + 12.0 * minf(_maps_buf[n2 + i], 1.0) + 13.0 * minf(_maps_buf[2 * n2 + i], 1.0) \
-					+ 13.0 * minf(_maps_buf[3 * n2 + i], 1.0) + 26.0 * minf(_maps_buf[4 * n2 + i], 1.2) - 42.0 * minf(_maps_buf[5 * n2 + i], 1.0) \
-					+ 14.0 * minf(_maps_buf[7 * n2 + i], 1.0) + 5.0 * minf(_maps_buf[8 * n2 + i], 1.0) \
-					+ 6.0 * minf(_maps_buf[12 * n2 + i], 1.0) - 20.0 * minf(_maps_buf[11 * n2 + i], 1.0)
-				_maps_buf[6 * n2 + i] = clampf(v, 0.0, 100.0)
-	_maps_dirty = false
+				var v := 12.0 + 13.0 * minf(_maps_new[i], 1.0) + 12.0 * minf(_maps_new[n2 + i], 1.0) + 13.0 * minf(_maps_new[2 * n2 + i], 1.0) \
+					+ 13.0 * minf(_maps_new[3 * n2 + i], 1.0) + 26.0 * minf(_maps_new[4 * n2 + i], 1.2) - 42.0 * minf(_maps_new[5 * n2 + i], 1.0) \
+					+ 14.0 * minf(_maps_new[7 * n2 + i], 1.0) + 5.0 * minf(_maps_new[8 * n2 + i], 1.0) \
+					+ 6.0 * minf(_maps_new[12 * n2 + i], 1.0) - 20.0 * minf(_maps_new[11 * n2 + i], 1.0)
+				_maps_new[6 * n2 + i] = clampf(v, 0.0, 100.0)
+	var done := _maps_new
+	_maps_new = _maps_buf
+	_maps_buf = done
 	maps_version += 1
 
 # ---------------------------------------------------------------------------
@@ -2540,6 +2587,8 @@ func _splat_transit() -> void:
 		if st.size() < 2:
 			continue
 		for bid in st:
+			if over_budget():
+				await resume_tick
 			var b := get_building(bid)
 			if not b.is_empty() and b["status"] != "building":
 				_splat("metro", b["pos"], METRO_RADIUS, 1.0, false)
@@ -2547,6 +2596,8 @@ func _splat_transit() -> void:
 		if not l["ok"] or l["open"]:
 			continue
 		for p in l["stops"]:
+			if over_budget():
+				await resume_tick
 			_splat("bus", p, BUS_RADIUS, 1.0, false)
 
 func _transit_base_upkeep() -> float:
@@ -3085,7 +3136,7 @@ func _landfill_tick(tick_dt: float, prod: float, cap: float) -> void:
 	# Incinerators take garbage first; landfills store the rest until they are full
 	var inc := 0.0
 	var fills: Array = []
-	for b in buildings:
+	for b in facilities():
 		if b["status"] != "active":
 			continue
 		if b["type"] == "incinerator" or b["type"] == "transfer_station":
@@ -3404,11 +3455,15 @@ func _curve_owned(p0: Vector3, p3: Vector3, curve_mid) -> bool:
 # ---------------------------------------------------------------------------
 func step_frame(delta: float, speed_mult: float) -> void:
 	var dt: float = delta * maxf(0.0, speed_mult)
+	if not _live:
+		_live = true
 	if dt <= 0.0 or bool(state["dismissed"]):
+		if slice_ticks:
+			_pump_tick(delta, 0.0)   # changes made while paused still show up in the figures
 		return
 	state["time_hours"] = fmod(state["time_hours"] + dt * 24.0 / DAY_SECONDS, 24.0)
 	_day_acc += dt
-	if _day_acc >= DAY_SECONDS:
+	if _day_acc >= DAY_SECONDS and not _pending:   # (a day never ends halfway through a tick)
 		_day_acc -= DAY_SECONDS
 		state["day"] += 1
 		state["treasury"] += state["daily_net"]
@@ -3423,8 +3478,12 @@ func step_frame(delta: float, speed_mult: float) -> void:
 		CityCouncil.on_day(self, true)
 	sig_clock += dt
 	_update_vehicles(dt)
+	route_deadline = Time.get_ticks_usec() + route_slice_usec
 	fleet.update(self, dt)
 	_tick_acc += dt
+	if slice_ticks:
+		_pump_tick(delta, speed_mult)
+		return
 	var ticked := false
 	var tick_step := TICK * (tick_interval_mul if buildings.size() > 3000 else 1.0)
 	while _tick_acc >= tick_step:
@@ -3476,14 +3535,127 @@ func end_batch() -> void:
 func _instant_tick() -> void:
 	if _batch_depth > 0:
 		_batch_tick = true
+	elif defers_heavy_work():
+		abort_tick()
+		_want_refresh = true
 	else:
 		run_tick(0.0)
 
+# ---------------------------------------------------------------------------
+# Sliced ticks: a tick of a metropolis takes hundreds of milliseconds. The game switches `slice_ticks` on, and
+# _tick then runs as a coroutine: its loops check over_budget() and hand the frame back by awaiting resume_tick.
+# Without slicing (tests, bots, fast-forward, loading) nothing ever waits and a tick completes at once.
+# ---------------------------------------------------------------------------
+signal resume_tick()
+
+const BIG_CITY := 1200                 # from this many buildings on, player actions refresh the figures over several frames
+const SLICE_MIN_USEC := 1500
+var _tick_dt := 0.0                    # city time covered by the tick in progress
+
+var slice_ticks: bool = false
+var slice_max_usec: int = 6000         # most time one frame may spend on a tick
+var _live: bool = false                # the city runs (step_frame), it is not being built or loaded
+var _pending: bool = false             # a sliced tick has begun and is not finished
+var _in_tick: bool = false             # tick code is executing right now
+var _may_wait: bool = false
+var _deadline: int = 0
+var _want_refresh: bool = false
+var _tick_cost: int = 0                # microseconds of the running tick so far
+var _tick_cost_est: int = 0            # ... of the last complete one
+var _tick_refresh: bool = false        # the running tick answers an edit (no time passes in it)
+var _tick_net := Vector2i.ZERO         # road network the running tick started with
+var _b_rev: int = 0                    # bumps when buildings are added or removed
+var _fac: Array = []
+var _fac_rev: int = -1
+var burning: Dictionary = {}           # ids of buildings on fire (may still list some that no longer are)
+
+func defers_heavy_work() -> bool:
+	return slice_ticks and _live and not _in_tick and buildings.size() > BIG_CITY
+
+func over_budget() -> bool:
+	return _may_wait and Time.get_ticks_usec() > _deadline
+
+# Everything that is not an ordinary zoned building (a short list even in a metropolis)
+func facilities() -> Array:
+	if _fac_rev != _b_rev:
+		_fac_rev = _b_rev
+		_fac = buildings.filter(func(b): return not b["zoned"])
+	return _fac
+
+# The city changed under a sliced tick: drop it. What it did so far stands, the next one starts over.
+func abort_tick() -> void:
+	if not _pending or _in_tick:
+		return
+	_pending = false
+	_may_wait = false
+	_want_refresh = true
+	_tick_acc += _tick_dt   # the time it stood for is not lost
+	_tick_dt = 0.0
+	# the waiting coroutine is let go together with its connection
+	for c in resume_tick.get_connections():
+		resume_tick.disconnect(c["callable"])
+
 func run_tick(tick_dt: float = 0.0) -> void:
+	abort_tick()
+	if tick_dt == 0.0:
+		_want_refresh = false
+	var nested := _in_tick
+	var waits := _may_wait
+	_in_tick = true
+	_may_wait = false
+	_tick(tick_dt)
+	_in_tick = nested
+	_may_wait = waits
+
+func _net_sig() -> Vector2i:
+	return Vector2i(roads.segments.size(), roads._next_seg_id)
+
+# One frame's share of the running tick; starts the next one when it is due
+func _pump_tick(delta: float, speed_mult: float) -> void:
+	if _pending and _net_sig() != _tick_net:
+		abort_tick()
+	var step := TICK * (tick_interval_mul if buildings.size() > 3000 else 1.0)
+	var dt := 0.0
+	if not _pending:
+		if _want_refresh:
+			_want_refresh = false
+		elif speed_mult > 0.0 and _tick_acc >= step:
+			# a slow device takes longer, fewer steps instead of falling behind the clock
+			dt = minf(floorf(_tick_acc / step) * step, maxf(8.0, step))
+			_tick_acc = fmod(_tick_acc, step)
+		else:
+			return
+	# Spread the work over the time until the next tick is due (a refresh after an edit: about half a second)
+	if not _pending:
+		_tick_refresh = dt == 0.0
+	var secs := step / speed_mult if speed_mult > 0.0 else 0.5
+	var frames := (minf(secs, 0.5) if _tick_refresh else secs) / clampf(delta, 0.004, 0.1)
+	var est := _tick_cost_est if _tick_cost_est > 0 else buildings.size() * 30
+	var t0 := Time.get_ticks_usec()
+	_deadline = t0 + clampi(int(float(est) * 1.3 / maxf(1.0, frames)), SLICE_MIN_USEC, slice_max_usec)
+	_in_tick = true
+	_may_wait = true
+	if _pending:
+		resume_tick.emit()
+	else:
+		_pending = true
+		_tick_net = _net_sig()
+		_tick_cost = 0
+		_tick_dt = dt
+		_tick(dt)
+	_in_tick = false
+	_may_wait = false
+	_tick_cost += Time.get_ticks_usec() - t0
+	if not _pending:
+		_tick_dt = 0.0
+		_tick_cost_est = _tick_cost
+
+func _tick(tick_dt: float) -> void:
 	_tick_count += 1
 	if _maps_dirty and (tick_dt == 0.0 or _tick_count - _maps_tick >= (6 if buildings.size() > 5000 else 3)):
-		_recompute_maps()
+		await _recompute_maps()
 		_maps_tick = _tick_count
+	var n_it := 0
 
 	var p_prod := 0.0
 	var p_use := 0.0
@@ -3496,7 +3668,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	# town-sized substations)
 	var us := float(state.get("util_scale", 1.0))
 	util.reach = float(state.get("svc_scale", 1.0))
-	if util.update(self):
+	if util.needs_update(self):
+		await util._solve(self)
 		utility_changed.emit()
 	var uv := util.version
 	var pg_prod: Dictionary = {}
@@ -3510,6 +3683,9 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var park_n := 0
 	var bld_n := 0
 	for b in buildings:
+		n_it += 1
+		if n_it & 31 == 0 and over_budget():
+			await resume_tick
 		if b["status"] == "building" or b["status"] == "planned" or b.get("decor", false):
 			continue
 		bld_n += 1
@@ -3646,6 +3822,9 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var far_budget := 8 if tick_dt > 0.0 else 0
 
 	for b in buildings:
+		n_it += 1
+		if n_it & 15 == 0 and over_budget():
+			await resume_tick
 		var btype: String = b["type"]
 		var sp: Dictionary = BUILDING_SPECS[btype]
 		var up_f: float = type_upkeep[btype]
@@ -3953,6 +4132,9 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		_road_upkeep_sig = rsig
 		var ru := 0
 		for seg in roads.segments.values():
+			n_it += 1
+			if n_it & 31 == 0 and over_budget():
+				await resume_tick
 			if seg.get("regional", false):
 				continue
 			var rsp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
@@ -3990,6 +4172,9 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var edu_n := 0
 	var edu_step := 1 if buildings.size() <= 4000 else maxi(1, buildings.size() / 2000)
 	for bi in range(0, buildings.size(), edu_step):
+		n_it += 1
+		if n_it & 31 == 0 and over_budget():
+			await resume_tick
 		var b: Dictionary = buildings[bi]
 		if b["zoned"] and is_res_type(b["type"]) and b["status"] == "active":
 			edu_cov += minf(1.0, sample_map("edu", b["pos"])) * float(b["residents"])
@@ -4001,7 +4186,9 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["edu_unedu"] = maxf(0.03, 1.0 - (state["edu_high"] + state["edu_well"] + state["edu_basic"]))
 
 	if buildings.size() <= 5000 or tick_dt == 0.0 or _tick_count % 4 == 1:
-		_update_district_stats()
+		await _update_district_stats()
+	if slice_ticks and buildings.size() > BIG_CITY:
+		await _refresh_trip_pool()
 	_reconcile_cohorts(pop)
 	var coh_tot := float(state["n_child"]) + float(state["n_work"]) + float(state["n_old"])
 	var workforce: int = int(float(pop) * (float(state["n_work"]) / coh_tot) * 0.86) if coh_tot > 0.0 else int(pop * 0.62)
@@ -4099,6 +4286,9 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var freight_relief := 1.0 - freight_rail_share * 0.28
 	var flow_sum := float(maxi(0, total_segs - active_sids.size()))
 	for sid in active_sids.keys():
+		n_it += 1
+		if n_it & 31 == 0 and over_budget():
+			await resume_tick
 		if not roads.segments.has(sid):
 			continue
 		var seg: Dictionary = roads.segments[sid]
@@ -4163,11 +4353,14 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["demand_i"] = clampf(di, 0.0, 1.0)
 	state["demand_o"] = clampf(do_, 0.0, 1.0)
 
-	_grow(tick_dt)
+	if over_budget():
+		await resume_tick
+	await _grow(tick_dt)
 	if tick_dt > 0.0:
 		_scenario_tick()
 		_update_milestones(false)
 		_city_chatter(tick_dt, p_ratio, w_ratio)
+	_pending = false
 
 func transit_access(pos: Vector3) -> float:
 	return maxf(minf(sample_map("metro", pos), 1.0), 0.55 * minf(sample_map("bus", pos), 1.0))
@@ -4283,7 +4476,7 @@ func _tourism_income() -> int:
 			var st: Dictionary = district_stats.get(int(d["id"]), {})
 			t += int(st.get("buildings", 0)) * 18
 	# traditional markets, landmarks, and airports draw visitors (more in a bigger city)
-	for b in buildings:
+	for b in facilities():
 		var tsp: Dictionary = BUILDING_SPECS[b["type"]]
 		if tsp.has("tourism") and b["status"] == "active":
 			t += int(float(tsp["tourism"]) * sqrt(maxf(1.0, float(state["population"]))))
@@ -4293,21 +4486,25 @@ func _tourism_income() -> int:
 	return t
 
 func _update_district_stats() -> void:
-	district_stats.clear()
-	if districts.list.is_empty():
-		return
-	for b in buildings:
-		var did: int = int(b.get("did", 0))
-		if did <= 0:
-			continue
-		if not district_stats.has(did):
-			district_stats[did] = {"pop": 0, "jobs": 0, "buildings": 0, "happy_sum": 0.0, "lv_sum": 0.0}
-		var s: Dictionary = district_stats[did]
-		s["pop"] += int(b["residents"])
-		s["jobs"] += int(b["jobs"])
-		s["buildings"] += 1
-		s["happy_sum"] += float(b["happy"])
-		s["lv_sum"] += float(b["land_value"])
+	var out: Dictionary = {}
+	if not districts.list.is_empty():
+		var n_it := 0
+		for b in buildings:
+			n_it += 1
+			if n_it & 31 == 0 and over_budget():
+				await resume_tick
+			var did: int = int(b.get("did", 0))
+			if did <= 0:
+				continue
+			if not out.has(did):
+				out[did] = {"pop": 0, "jobs": 0, "buildings": 0, "happy_sum": 0.0, "lv_sum": 0.0}
+			var s: Dictionary = out[did]
+			s["pop"] += int(b["residents"])
+			s["jobs"] += int(b["jobs"])
+			s["buildings"] += 1
+			s["happy_sum"] += float(b["happy"])
+			s["lv_sum"] += float(b["land_value"])
+	district_stats = out
 
 func create_district(center: Vector3, radius: float, name: String = "") -> int:
 	if not is_unlocked_ms(1):
@@ -4534,11 +4731,15 @@ var _trip_pool_n: int = -1
 func _refresh_trip_pool() -> void:
 	if _trip_pool_n == buildings.size() and not _trip_pool.is_empty():
 		return
-	_trip_pool_n = buildings.size()
+	var pool_n := buildings.size()
+	var n_it := 0
 	var homes: Array = []
 	var jobs: Array = []
 	var shops: Array = []
 	for b in buildings:
+		n_it += 1
+		if n_it & 31 == 0 and over_budget():
+			await resume_tick
 		if b["status"] != "active":
 			continue
 		if int(b["residents"]) > 0:
@@ -4552,6 +4753,7 @@ func _refresh_trip_pool() -> void:
 		if roads.nodes[nid].get("hw_conn", false):
 			gates.append(int(nid))
 	_trip_pool = {"home": homes, "job": jobs, "shop": shops, "gate": gates}
+	_trip_pool_n = pool_n
 
 # Weighted pick: a few random candidates, the bigger one (more residents / jobs) wins
 func _pick(kind: String, near: Vector3 = Vector3.INF) -> Dictionary:
@@ -4574,7 +4776,8 @@ func _pick(kind: String, near: Vector3 = Vector3.INF) -> Dictionary:
 # A commuting trip for the current hour: 출근 (home → work) in the morning, 퇴근 back in the evening,
 # 장보기 (home ↔ shops) during the day, plus dynamic city event trips (행사 집중).
 func _plan_trip() -> Array:
-	_refresh_trip_pool()
+	if _trip_pool.is_empty() or not defers_heavy_work():   # (a big running city refreshes the pool in its ticks)
+		_refresh_trip_pool()
 	var h := float(state["time_hours"])
 	var morning := h >= 6.0 and h < 10.0
 	var evening := h >= 16.0 and h < 20.0
@@ -4626,9 +4829,39 @@ func _plan_trip() -> Array:
 	return [from_n, to_n, purpose, from_bid, to_bid]
 
 func _spawn_vehicle() -> bool:
-	var nids := _cached_nids()
-	if nids.size() < 2:
+	var search := _new_trip()
+	if search == null:
 		return false
+	search.run()
+	return _launch_vehicle(search)
+
+# In the running game route searches go on over several frames, a slice in each (cars, then service vehicles)
+var route_slice_usec: int = 1500
+var route_deadline: int = 0
+var _spawn_job: RouteSearch = null
+
+func slice_routes() -> bool:
+	return slice_ticks and _live
+
+func _spawn_sliced() -> void:
+	var until := Time.get_ticks_usec() + route_slice_usec
+	while _spawn_acc >= 1.0:
+		if _spawn_job == null:
+			_spawn_acc -= 1.0
+			_spawn_job = _new_trip()
+			if _spawn_job == null:
+				continue
+		if not _spawn_job.run(until):
+			return
+		_launch_vehicle(_spawn_job)
+		_spawn_job = null
+		if Time.get_ticks_usec() > until:
+			return
+
+func _new_trip() -> RouteSearch:
+	var nids := _cached_nids()
+	if nids.size() < 2 or (_trip_pool.is_empty() and defers_heavy_work()):
+		return null
 	var trip := _plan_trip()
 	var a: int = trip[0]
 	var b: int = trip[1]
@@ -4637,9 +4870,15 @@ func _spawn_vehicle() -> bool:
 		a = nids[rng.randi_range(0, nids.size() - 1)]
 		b = nids[rng.randi_range(0, nids.size() - 1)]
 		trip[2] = ""
-	if a == b:
-		return false
-	var route := roads.find_route(a, b)
+	if a == b or util.apart(a, b):
+		return null
+	var search := RouteSearch.new(roads, a, b)
+	search.set_meta("trip", trip)
+	return search
+
+func _launch_vehicle(search: RouteSearch) -> bool:
+	var trip: Array = search.get_meta("trip")
+	var route := search.result
 	if not route["found"] or route["segments"].is_empty():
 		return false
 	var truck_p: float = 0.08 * (1.0 - float(state.get("freight_rail_share", 0.0)))
@@ -4708,6 +4947,9 @@ func _update_vehicles(dt: float) -> void:
 		# new trips start at a rate that closes the gap within a few seconds (independent of frame rate)
 		_spawn_acc += dt * (2.0 + float(target - vehicles.size()) * 0.4)
 		var tries := 0
+		if slice_routes():
+			_spawn_sliced()
+			tries = 12
 		while _spawn_acc >= 1.0 and tries < 12:
 			_spawn_acc -= 1.0
 			tries += 1

@@ -3428,6 +3428,9 @@ func _apply_quality(q: int, save: bool) -> void:
 		sim.vehicle_limit = 300
 		sim.fleet.max_units = 120
 		sim.tick_interval_mul = 1.0
+		sim.slice_ticks = true
+		sim.slice_max_usec = 5000 if is_mobile() else 7000
+		sim.route_slice_usec = 1000 if is_mobile() else 1500
 	_shadow_cap = 7000.0
 	renderer.veh_cap = CityRenderer.MAX_VEHICLES
 	var peds := CityRenderer.MAX_PEDS
@@ -3481,6 +3484,7 @@ func _apply_mobile_quality(q: int, vp: Viewport) -> void:
 	renderer.road_vis_range = 0.0
 	renderer.road_stream_cap = [3000.0, 4500.0, 0.0, 0.0][q]
 	renderer.bld_vis_range = [3800.0, 5500.0, 0.0, 0.0][q]
+	renderer.far.dist = [800.0, 1200.0, 1600.0, 1600.0][q]
 	renderer.simple_buildings_from = [0, 400, 2500, CityRenderer.SIMPLE_BUILDINGS_FROM][q]
 	renderer.B.mobile_simple = q <= 1
 	renderer.B.no_labels = q <= 1
@@ -3674,6 +3678,9 @@ func _parse_cli_screenshot_args() -> void:
 			"--preset=street":
 				cam.target = Vector3(TerrainField.WORLD_CENTER + 330.0, 28.0, TerrainField.WORLD_CENTER + 50.0)
 				cam.yaw_deg = 140.0; cam.pitch_deg = 22.0; cam.distance = 120.0
+			"--preset=more":
+				if hud.compact:
+					hud._toggle_panel(hud._more_panel)
 			"--preset=menu":
 				_save_slot("slot1")
 				_load_slot("slot1")

@@ -27,6 +27,7 @@ var _st_cache_n: int = -1
 var _gate_cache: Array = []
 var _gate_cache_sig := Vector2i(-1, -1)
 var _next_id: int = 1000000
+var _refill_at: int = 0
 var _ems_acc: float = 0.0
 var _patrol_acc: float = 0.0
 var _cargo_acc: float = 0.0
@@ -83,24 +84,23 @@ static func node_of(sim: CitySimulation, b: Dictionary) -> int:
 	if acc.is_empty():
 		if b["zoned"]:
 			return -1
-		var on := sim.roads.nearest_on_segments(b["pos"], 1000.0)
-		if on.is_empty():
+		acc = sim.util.drive_of(sim, b)
+		if acc.is_empty():
 			return -1
-		acc = [int(on["seg_id"]), float(on["t"])]
 	var sg: Dictionary = sim.roads.segments[acc[0]]
 	return int(sg["start_id"]) if float(acc[1]) < 0.5 else int(sg["end_id"])
 
-func _make_unit(sim: CitySimulation, svc: String, home: int, from_n: int, to_n: int) -> Dictionary:
+func _make_unit(sim: CitySimulation, svc: String, home: int, from_n: int, to_n: int, route: Dictionary = {}) -> Dictionary:
 	var u := {"id": _next_id, "svc": svc, "home": home, "target": -1, "phase": "out", "work_t": 0.0, "age": 0.0,
 		"nodes": [from_n], "segs": [], "idx": 0, "seg_id": -1, "forward": true, "t": 0.0, "lane": 0,
 		"pos": sim.roads.nodes[from_n]["pos"], "dir": Vector3.FORWARD, "color_idx": 0, "is_truck": svc == "cargo" or svc == "garbage"}
 	_next_id += 1
-	if not _set_route(sim, u, from_n, to_n):
+	if not _set_route(sim, u, from_n, to_n, route):
 		return {}
 	return u
 
 # Returns false when there is no route. A zero-length trip (same node) is a valid, already finished route.
-func _set_route(sim: CitySimulation, u: Dictionary, from_n: int, to_n: int) -> bool:
+func _set_route(sim: CitySimulation, u: Dictionary, from_n: int, to_n: int, route: Dictionary = {}) -> bool:
 	u["idx"] = 0
 	u["t"] = 0.0
 	if from_n == to_n:
@@ -109,7 +109,17 @@ func _set_route(sim: CitySimulation, u: Dictionary, from_n: int, to_n: int) -> b
 		u["seg_id"] = -1
 		u["pos"] = sim.roads.nodes[from_n]["pos"]
 		return true
-	var r := sim.roads.find_route(from_n, to_n, "service")
+	u.erase("job")
+	if sim.slice_routes() and route.is_empty():
+		# the way is looked up over the next frames; until then the vehicle waits where it is
+		if sim.util.apart(from_n, to_n):
+			return false
+		u["job"] = RouteSearch.new(sim.roads, from_n, to_n, "service")
+		u["nodes"] = [from_n]
+		u["segs"] = []
+		u["seg_id"] = -1
+		return true
+	var r := route if not route.is_empty() else sim.roads.find_route(from_n, to_n, "service")
 	if not r["found"] or (r["segments"] as Array).is_empty():
 		return false
 	u["nodes"] = r["nodes"]
@@ -176,10 +186,10 @@ func _end_node(u: Dictionary) -> int:
 # ---------------------------------------------------------------------------
 # Picks the station of `btype` with a free unit and the shortest drive to node `to_n`
 func _stations_of(sim: CitySimulation, btype: String) -> Array:
-	if _st_cache_n != sim.buildings.size():
+	if _st_cache_n != sim._b_rev:
 		_st_cache.clear()
-		_st_cache_n = sim.buildings.size()
-		for b in sim.buildings:
+		_st_cache_n = sim._b_rev
+		for b in sim.facilities():
 			var t: String = b["type"]
 			if t == "fire" or t == "hospital" or t == "police" or t == "landfill" or t == "incinerator" or t == "cargo_terminal":
 				if not _st_cache.has(t):
@@ -213,11 +223,19 @@ func _nearest_station(sim: CitySimulation, btype: String, to_n: int) -> Array:
 	cands.sort_custom(func(a, b): return float(a[0]) < float(b[0]))
 	var best: Array = []
 	var best_t := INF
+	if sim.slice_routes():
+		# searches are spread over frames in the running game: the nearest connected station goes
+		for c in cands:
+			if not sim.util.apart(int(c[2]), to_n):
+				return [c[1], c[2], float(c[0]) * 1.35 / 14.0, {}]
+		return []
 	for i in range(mini(3, cands.size())):
-		var tt := route_time(sim, int(cands[i][2]), to_n)
+		var sn: int = cands[i][2]
+		var r: Dictionary = {} if sn == to_n else sim.roads.find_route(sn, to_n, "service")
+		var tt := 0.0 if sn == to_n else (float(r["time"]) if r["found"] else INF)
 		if tt < best_t:
 			best_t = tt
-			best = [cands[i][1], cands[i][2], tt]
+			best = [cands[i][1], sn, tt, r]
 	return best
 
 func dispatch_fire(sim: CitySimulation, b: Dictionary) -> bool:
@@ -230,7 +248,7 @@ func dispatch_fire(sim: CitySimulation, b: Dictionary) -> bool:
 	if st.is_empty():
 		stats["fire_unreached"] = int(stats["fire_unreached"]) + 1
 		return false
-	var u := _make_unit(sim, "fire", int(st[0]["id"]), int(st[1]), tn)
+	var u := _make_unit(sim, "fire", int(st[0]["id"]), int(st[1]), tn, st[3])
 	if u.is_empty():
 		return false
 	u["target"] = int(b["id"])
@@ -256,7 +274,7 @@ func _ems_call(sim: CitySimulation) -> void:
 		stats["ems_failed"] = int(stats["ems_failed"]) + 1
 		b["ems_bad"] = int(sim.state["day"])
 		return
-	var u := _make_unit(sim, "ambulance", int(st[0]["id"]), int(st[1]), tn)
+	var u := _make_unit(sim, "ambulance", int(st[0]["id"]), int(st[1]), tn, st[3])
 	if u.is_empty():
 		return
 	u["target"] = int(b["id"])
@@ -299,6 +317,15 @@ func _step_unit(sim: CitySimulation, u: Dictionary, dt: float) -> bool:
 		return true    # station demolished
 	if float(u["age"]) > 600.0:
 		return true    # safety net for stuck vehicles
+	if u.has("job"):
+		var job: RouteSearch = u["job"]
+		if not job.run(sim.route_deadline):
+			return false
+		u.erase("job")
+		var jr := job.result
+		if not jr["found"] or (jr["segments"] as Array).is_empty() or not sim.roads.segments.has(jr["segments"][0]):
+			return true
+		_set_route(sim, u, job.start_id, job.goal_id, jr)
 	match u["phase"]:
 		"out":
 			var mult := EMERGENCY_SPEED if (svc == "fire" or svc == "ambulance") else (CARGO_SPEED if svc == "cargo" else SERVICE_SPEED)
@@ -376,30 +403,40 @@ func _go_home(sim: CitySimulation, u: Dictionary) -> bool:
 func _refill_fleet(sim: CitySimulation) -> void:
 	if units.size() >= max_units:
 		return
+	var list: Array = []
 	for t in ["police", "landfill", "incinerator"]:
-		for st in _stations_of(sim, t):
-			if st["status"] != "active":
-				continue
-			if t == "landfill" and float(st.get("fill_amt", 0.0)) >= float(CitySimulation.BUILDING_SPECS["landfill"]["gar_store"]):
-				continue
-			var have := busy_units(int(st["id"]))
-			if have >= unit_cap(sim, t):
-				continue
-			var sn := node_of(sim, st)
-			if sn < 0:
-				continue
-			var tn := _patrol_stop(sim, st) if t == "police" else _garbage_stop(sim, st)
-			if tn < 0:
-				continue
-			var u := _make_unit(sim, KIND_OF[t], int(st["id"]), sn, tn)
-			if not u.is_empty():
-				u["lane"] = 0
-				units.append(u)
-			return   # one new vehicle per refill pass keeps the cost flat
+		list.append_array(_stations_of(sim, t))
+	var from := 0
+	if sim.slice_routes() and list.size() > 0:
+		from = _refill_at % list.size()   # a metropolis has hundreds: carry on where the last pass ran out of time
+	for i in range(list.size()):
+		if sim.slice_routes() and i > 0 and Time.get_ticks_usec() > sim.route_deadline:
+			return
+		_refill_at = from + i + 1
+		var st: Dictionary = list[(from + i) % list.size()]
+		var t: String = st["type"]
+		if st["status"] != "active":
+			continue
+		if t == "landfill" and float(st.get("fill_amt", 0.0)) >= float(CitySimulation.BUILDING_SPECS["landfill"]["gar_store"]):
+			continue
+		var have := busy_units(int(st["id"]))
+		if have >= unit_cap(sim, t):
+			continue
+		var sn := node_of(sim, st)
+		if sn < 0:
+			continue
+		var tn := _patrol_stop(sim, st) if t == "police" else _garbage_stop(sim, st)
+		if tn < 0:
+			continue
+		var u := _make_unit(sim, KIND_OF[t], int(st["id"]), sn, tn)
+		if not u.is_empty():
+			u["lane"] = 0
+			units.append(u)
+		return   # one new vehicle per refill pass keeps the cost flat
 
 func _patrol_stop(sim: CitySimulation, st: Dictionary) -> int:
 	var r: float = float(CitySimulation.BUILDING_SPECS["police"]["radius"])
-	var nids: Array = sim.roads.nodes.keys()
+	var nids: Array = sim._cached_nids()
 	for k in range(8):
 		var nid: int = nids[sim.rng.randi_range(0, nids.size() - 1)]
 		var p: Vector3 = sim.roads.nodes[nid]["pos"]
@@ -435,8 +472,12 @@ func _redispatch_fires(sim: CitySimulation) -> void:
 	for u in units:
 		if u["svc"] == "fire":
 			live[int(u["id"])] = true
-	for b in sim.buildings:
-		if b["status"] == "burning" and not live.has(int(b.get("fire_unit", -1))) and not b.get("fire_lost", false):
+	for bid in sim.burning.keys():
+		var b: Dictionary = sim.get_building(int(bid))
+		if b.is_empty() or b["status"] != "burning":
+			sim.burning.erase(bid)
+			continue
+		if not live.has(int(b.get("fire_unit", -1))) and not b.get("fire_lost", false):
 			if not dispatch_fire(sim, b):
 				b["fire_lost"] = true
 

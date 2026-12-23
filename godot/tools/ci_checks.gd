@@ -8,12 +8,12 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 127
+const EXPECTED_CHECKS := 141
 const SECTIONS := ["demo_city", "bank", "council", "districts_and_hanok", "utility_lines",
 	"fire_dispatch", "traffic", "commute", "dust_scenario", "save_roundtrip",
 	"backup_and_restore", "stage1_controls", "audio_synth", "mobile_large_city", "stage3_diagnostics_and_transit",
 	"road_craft_and_ux", "stage4_landscape_and_variety", "signs_and_city_scale", "surface_shading", "city_simulator_lab", "ai_tools",
-	"uiwang_map", "newyork_map", "seoul_map"]
+	"phone_layout", "sliced_ticks", "big_city_frames", "uiwang_map", "newyork_map", "seoul_map"]
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -761,6 +761,225 @@ func uiwang_map() -> void:
 	check("uiwang.default_save_loads", SaveSystem.load_into(s2, "ci_default", {}) in ["", "OK_TERRAIN"])
 	SaveSystem.delete("ci_uiwang")
 	SaveSystem.delete("ci_default")
+
+# v1.32: the city's calculations spread over several frames must give the same city as doing them at once
+func sliced_ticks() -> void:
+	var a := demo()
+	var c := demo()
+	for sim in [a, c]:
+		sim.rng.seed = 77
+		sim.run_tick(0.0)
+	c.slice_ticks = true
+	c.slice_max_usec = 1500
+	c._live = true
+	var frames := 0
+	for i in range(12):
+		a.run_tick(CitySimulation.TICK)
+		c._tick_acc = CitySimulation.TICK
+		c._pump_tick(0.0333, 1.0)
+		frames += 1
+		while c._pending:
+			c._pump_tick(0.0333, 1.0)
+			frames += 1
+	var diff: Array = []
+	for k in a.state.keys():
+		if str(a.state[k]) != str(c.state[k]):
+			diff.append(k)
+	var bd := 0
+	for i in range(mini(a.buildings.size(), c.buildings.size())):
+		if a.buildings[i]["level"] != c.buildings[i]["level"] or a.buildings[i]["status"] != c.buildings[i]["status"]:
+			bd += 1
+	check("slices.same_city", diff.is_empty() and bd == 0 and a.buildings.size() == c.buildings.size() and frames > 24, "frames=%d diff=%s bld=%d" % [frames, str(diff), bd])
+
+	# a road drawn while a tick is under way: that tick is dropped, its time kept, and the new road is in the next one
+	c._tick_acc = CitySimulation.TICK
+	c._pump_tick(0.0333, 1.0)
+	var was := c._pending
+	var ver: int = c.util.version
+	var p := Vector3(TerrainField.WORLD_CENTER + 700.0, 0.0, TerrainField.WORLD_CENTER - 700.0)
+	c.roads.build_road(p, p + Vector3(120.0, 0.0, 0.0), RoadNetwork.RoadType.TWO_LANE)
+	c._pump_tick(0.0333, 1.0)
+	var restarted: bool = c._tick_refresh and c._tick_acc >= CitySimulation.TICK - 0.01
+	var guard := 0
+	while c._pending and guard < 5000:
+		c._pump_tick(0.0333, 1.0)
+		guard += 1
+	check("slices.edit_restarts", was and restarted and not c._pending and c.util.version > ver and c.resume_tick.get_connections().is_empty(), "was=%s restart=%s ver=%d>%d" % [str(was), str(restarted), c.util.version, ver])
+
+# v1.32: a city of thousands of buildings may not freeze the picture, neither in play nor after an edit
+func big_city_frames() -> void:
+	TerrainField.set_map("newyork")
+	TerrainField.ensure_grid()
+	var sim := CitySimulation.new()
+	RealCities.build(sim)
+	var t0 := Time.get_ticks_usec()
+	sim._maps_dirty = true
+	sim.run_tick(0.0)
+	var whole := (Time.get_ticks_usec() - t0) / 1000.0
+	sim.slice_ticks = true
+	var tick0 := sim._tick_count
+	var ms: Array = []
+	# (a slow computer spreads a tick over more frames, so it gets more of them to show that ticks do finish)
+	for i in range(2000):
+		if i >= 500 and sim._tick_count - tick0 >= 4:
+			break
+		if i == 300:
+			sim._instant_tick()     # what every building or zoning action ends with
+		var t := Time.get_ticks_usec()
+		sim.step_frame(0.0333, 1.0)
+		if i > 0:                   # (the first frame fills the caches behind the loading screen)
+			ms.append((Time.get_ticks_usec() - t) / 1000.0)
+	ms.sort()
+	var p99: float = ms[int(ms.size() * 0.99)]
+	check("frames.no_long_stops", p99 < 60.0 and p99 < whole * 0.5 and sim._tick_count - tick0 >= 4, "p99=%.1f ms max=%.1f ms, a whole tick at once=%.0f ms, ticks=%d in %d frames" % [p99, ms[-1], whole, sim._tick_count - tick0, ms.size()])
+
+	# Distant tiles on phones: every building has its stand-in, near and far never show together
+	var r := CityRenderer.new()
+	r._ready()
+	r.B.mobile_simple = true
+	r.B.no_labels = true
+	r.batched_roads = true
+	r.road_detail = 0
+	r.forest_scale = 0.0
+	r.shadow_proxies = false
+	r.rebuild_world(sim)
+	var f := r.far
+	var inst := 0
+	var draws := 0
+	for k in f.tiles.keys():
+		var mmi: MultiMeshInstance3D = f.tiles[k]["boxes"]
+		if mmi != null and mmi.multimesh != null:
+			inst += mmi.multimesh.instance_count
+			draws += 1
+	check("far.stand_ins", f.on and f.parts.size() == sim.buildings.size() and inst >= int(sim.buildings.size() * 0.9) and f.road_parts.size() > 20, "buildings=%d boxes=%d tiles=%d road areas=%d" % [f.parts.size(), inst, draws, f.road_parts.size()])
+	var c := Vector3(TerrainField.WORLD_CENTER, 60.0, TerrainField.WORLD_CENTER)
+	f._process_tiles(c)
+	var near_n := 0
+	var far_n := 0
+	var mixed := 0
+	for k in f.tiles.keys():
+		var t: Dictionary = f.tiles[k]
+		if t["far"]: far_n += 1
+		else: near_n += 1
+		if t["near"] != null and t["boxes"] != null and t["near"].visible == t["boxes"].visible:
+			mixed += 1
+	f._process_tiles(c + Vector3(0.0, 5000.0, 0.0))
+	var all_far := true
+	for k in f.tiles.keys():
+		all_far = all_far and f.tiles[k]["far"]
+	check("far.switches_by_distance", near_n > 0 and far_n > 0 and mixed == 0 and all_far, "near=%d far=%d mixed=%d" % [near_n, far_n, mixed])
+	# a merged block is rebuilt in slices: the old mesh stays until the new one is ready
+	var ck: Vector2i = r._schunks.keys()[0]
+	for k in r._schunks.keys():
+		if r._schunks[k]["members"].size() > r._schunks[ck]["members"].size():
+			ck = k
+	var bid: int = r._schunks[ck]["members"].keys()[0]
+	var old: Node = r._schunks[ck]["node"]
+	r.build_budget_usec = 1
+	r.remove_building(bid)
+	r.flush_build_queue(false)
+	var kept: bool = r._schunks[ck]["node"] == old and r.pending_builds() > 0
+	var steps := 1
+	while r.pending_builds() > 0 and steps < 2000:
+		r.flush_build_queue(false)
+		steps += 1
+	f.update(0.0, c, true)
+	check("far.sliced_rebuild", kept and steps > 10 and r._schunks[ck]["node"] != old and not f.parts.has(bid), "steps=%d" % steps)
+	# road areas out of reach are made as flat stand-ins only, and in full once the camera comes near
+	var ak: Vector2i = Vector2i.ZERO
+	var best := 0.0
+	for k in f.road_parts.keys():
+		var dd: float = FarView.distance_to(f.road_parts[k]["tile"], c)
+		if dd > best and r._area_is_lite(k):
+			best = dd
+			ak = k
+	var tk: Vector2i = f.road_parts[ak]["tile"]
+	r._roads_sim = sim
+	r._rebuild_areas(sim, {ak: true})
+	var lite: bool = f.tiles[tk]["lite"].has(ak) and not r._road_chunks.has(ak) and f.road_parts.has(ak)
+	var there := Vector3((float(tk.x) + 0.5) * FarView.TILE, 60.0, (float(tk.y) + 0.5) * FarView.TILE)
+	f._process_tiles(there)
+	var wanted: bool = ak in f.lite_areas_near()
+	r._rebuild_areas(sim, {ak: true})
+	check("far.roads_filled_in_when_near", best > 1000.0 and lite and wanted and r._road_chunks.has(ak) and not f.tiles[tk]["lite"].has(ak) and f.road_parts.has(ak), "dist=%.0f lite=%s wanted=%s" % [best, str(lite), str(wanted)])
+	# the queue stays sorted for a camera up to 300 m away: an area just out of range may not block those behind it
+	r.road_stream_cap = 3000.0
+	r.stream_focus = there
+	r._area_queue.clear()
+	var inside: Array = []
+	var ks: Array = f.road_parts.keys()
+	ks.sort_custom(func(x, y): return r._area_dist(x, there) > r._area_dist(y, there))
+	for k in ks:   # (farthest first: the worst order)
+		var ad: float = r._area_dist(k, there)
+		if ad < r._stream_radius() + 250.0 and ad > r._stream_radius() - 250.0:
+			r._area_queue[k] = true
+			if ad <= r._stream_radius():
+				inside.append(k)
+	r._queue_focus = there
+	var first_out: bool = r._area_dist(r._area_queue.keys()[0], there) > r._stream_radius()
+	r.flush_all_road_areas()
+	check("far.edge_areas_not_skipped", first_out and inside.size() > 0 and not r.roads_rebuild_pending(), "inside=%d left=%d" % [inside.size(), r._area_queue.size()])
+	# the memory guard gives back what is out of reach and then comes to rest (bridges in range stay)
+	f._process_tiles(there)
+	r.road_stream_cap = 1500.0
+	r._area_queue.clear()
+	var chunks0: int = r._road_chunks.size()
+	var flushes := 0
+	while flushes < 3000:
+		var n0: int = r._road_chunks.size()
+		r._flush_road_areas()
+		flushes += 1
+		if r._road_chunks.size() == n0 and not r.roads_rebuild_pending():
+			break
+	var rest_n: int = r._road_chunks.size()
+	for i in range(30):
+		r._flush_road_areas()
+	check("far.memory_guard_settles", flushes < 3000 and rest_n < chunks0 and r._road_chunks.size() == rest_n and not r.roads_rebuild_pending(), "chunks %d > %d in %d frames" % [chunks0, rest_n, flushes])
+	r.road_stream_cap = 0.0
+	# an area of tunnels only leaves no stand-in; it must not be asked for again and again
+	f.mark_lite(Vector2i(-7, -7), tk)
+	var asked: bool = Vector2i(-7, -7) in f.lite_areas_near()
+	r._rebuild_areas(sim, {Vector2i(-7, -7): true})
+	check("far.tunnel_area_settles", asked and not (Vector2i(-7, -7) in f.lite_areas_near()))
+	r.free()
+	TerrainField.set_map("default")
+	TerrainField.ensure_grid()
+
+# v1.32: phone screens: five top buttons, the rest by name, windows clear of the tool dock
+func phone_layout() -> void:
+	var sim := demo()
+	SkylinesHUD.force_compact = true
+	var h := SkylinesHUD.new()
+	h.setup(sim)
+	SkylinesHUD.force_compact = false
+	var top: int = h._top_left.get_child_count() + h._top_right.get_child_count()
+	var named := 0
+	for b in h._more_grid.get_children():
+		if (b as Control).find_children("*", "Label", true, false).size() == 1 and not (b as Button).tooltip_text.is_empty():
+			named += 1
+	check("phone.top_row", h.compact and top == 5 and named == 9 and h._more_grid.is_ancestor_of(h._tut_targets["stats"]), "top=%d more=%d" % [top, named])
+	h._toggle_panel(h._more_panel)
+	var shown: bool = h._more_panel.visible
+	(h._tut_targets["stats"] as Button).pressed.emit()
+	check("phone.more_opens_panels", shown and not h._more_panel.visible and h._stats_panel.visible)
+	var bad: Array = []
+	for vp in [Vector2(934.0, 430.0), Vector2(764.0, 430.0), Vector2(1280.0, 720.0)]:
+		h._fit_responsive_panels(vp)
+		for p in [h._econ_panel, h._stats_panel, h._policy_panel, h._transit_panel, h._ms_popup, h._backup_modal, h._insp]:
+			if vp.y * 0.5 + p.offset_bottom > vp.y - h._dock_h() + 0.5 or vp.y * 0.5 + p.offset_top < 0.0:
+				bad.append("%s@%d" % [p.name, int(vp.x)])
+	h.refresh_telemetry(sim)
+	var small: Array = []
+	for n in h._dock.find_children("*", "Button", true, false):
+		var mn: Vector2 = (n as Button).custom_minimum_size
+		if minf(mn.x, mn.y) < 38.0:
+			small.append(mn)
+	check("phone.windows_clear_of_dock", bad.is_empty() and small.is_empty() and h._strip.is_ancestor_of(h._lbl_money), "overlap=%s small=%s" % [str(bad), str(small)])
+	h.free()
+	var d := SkylinesHUD.new()
+	d.setup(sim)
+	check("phone.desktop_row_unchanged", not d.compact and d._top_left.get_child_count() == 10 and d._top_right.get_child_count() == 3)
+	d.free()
 
 func ai_tools() -> void:
 	var sim := demo()

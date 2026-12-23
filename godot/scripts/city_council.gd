@@ -131,7 +131,7 @@ static func renovation_list(sim: CitySimulation) -> Dictionary:
 	var cost := 0
 	var saving := 0.0
 	var day := int(sim.state["day"])
-	for b in sim.buildings:
+	for b in sim.facilities():
 		if b["zoned"] or b.get("decor", false) or b["status"] != "active":
 			continue
 		var sp: Dictionary = CitySimulation.BUILDING_SPECS[b["type"]]
@@ -264,7 +264,7 @@ static func _plant_candidate(sim: CitySimulation) -> Dictionary:
 	# the biggest running plant that carries at most half of the city: redundancy decides how much it hurts
 	var total := 0.0
 	var plants: Array = []
-	for b in sim.buildings:
+	for b in sim.facilities():
 		var p := float(CitySimulation.BUILDING_SPECS[b["type"]].get("pow", 0.0))
 		if p > 0.0 and b["status"] == "active":
 			total += p
@@ -309,7 +309,7 @@ static func can_raise(sim: CitySimulation, id: String) -> bool:
 		"nimby":
 			if pop < 2000:
 				return false
-			for b in sim.buildings:
+			for b in sim.facilities():
 				if b["type"] in ["landfill", "incinerator", "sewage", "sewage_regional", "coal_plant"]:
 					return true
 			return false
@@ -367,7 +367,7 @@ static func raise_issue(sim: CitySimulation, id: String) -> void:
 			st["pm_event"] = 55.0
 			st["pm_event_days"] = 4
 		"nimby":
-			for b in sim.buildings:
+			for b in sim.facilities():
 				if b["type"] in ["landfill", "incinerator", "sewage", "sewage_regional", "coal_plant"]:
 					iss["bid"] = int(b["id"])
 					iss["pos"] = b["pos"]

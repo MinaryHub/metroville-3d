@@ -46,6 +46,7 @@ var _gdist: Dictionary = {}     # key -> metres of road from the nearest garbage
 var _pgen_roots: Dictionary = {} # power grid root -> active MW generation
 var _line_resolved: Dictionary = {} # line_id -> [a_linked: bool, b_linked: bool]
 var _acc: Dictionary = {}       # bid -> [seg_id, t] or [] (no road in reach)
+var _far: Dictionary = {}       # bid -> [seg_id, t] of its service drive
 var _acc_sig: String = ""
 var _sig: String = ""
 var status_sig: String = ""
@@ -63,6 +64,7 @@ func invalidate() -> void:
 	_sig = ""
 	_acc_sig = ""
 	_acc.clear()
+	_far.clear()
 	status_sig = ""
 
 func to_dict() -> Dictionary:
@@ -167,6 +169,19 @@ func access_of(sim: CitySimulation, b: Dictionary) -> Array:
 	_acc[bid] = res
 	return res
 
+# Where the service drive of a facility away from the roads joins them: the nearest road within 1 km
+func drive_of(sim: CitySimulation, b: Dictionary) -> Array:
+	var bid: int = b["id"]
+	if _far.has(bid) and (_far[bid] as Array).size() == 2 and sim.roads.segments.has(int(_far[bid][0])):
+		return _far[bid]
+	var on: Dictionary = {}
+	for r in [150.0, 400.0, 1000.0]:   # (a wide search looks at thousands of streets downtown)
+		on = sim.roads.nearest_on_segments(b["pos"], r)
+		if not on.is_empty():
+			break
+	_far[bid] = [] if on.is_empty() else [int(on["seg_id"]), float(on["t"])]
+	return _far[bid]
+
 # Largest building half-size (cached per building count)
 var _mh_n: int = -1
 var _mh: float = 0.0
@@ -227,38 +242,54 @@ func endpoint_target(sim: CitySimulation, p: Vector3, kind: String) -> String:
 func _sig_of(sim: CitySimulation) -> String:
 	var n := 0
 	var s := 0
-	for b in sim.buildings:
-		if not b["zoned"]:
-			n += 1
-			s += int(b["id"]) * (2 if b["status"] == "active" else 1)
+	for b in sim.facilities():
+		n += 1
+		s += int(b["id"]) * (2 if b["status"] == "active" else 1)
 	return "%d|%d|%d|%d|%d|%.2f" % [sim.roads._next_seg_id, sim.roads.segments.size(), lines_version, n, s, reach]
 
 # Rebuilds the networks if anything they depend on changed. Returns true when results changed.
+# In a big running city the next tick does it, spread over frames; until then the last results stand.
 func update(sim: CitySimulation) -> bool:
-	var sig := _sig_of(sim)
-	if sig == _sig:
+	if sim.defers_heavy_work() and _sig != "":
 		return false
-	_sig = sig
+	if not needs_update(sim):
+		return false
+	_solve(sim)
+	return true
+
+# True when two road junctions certainly have no connection (spares a hopeless route search)
+func apart(a: int, b: int) -> bool:
+	return _proot.has(a) and _proot.has(b) and _proot[a] != _proot[b] and _wroot.get(a, 0) != _wroot.get(b, 0)
+
+func needs_update(sim: CitySimulation) -> bool:
+	return _sig_of(sim) != _sig
+
+# (Pauses between steps when it runs inside a sliced tick; the results are swapped in together at the end)
+func _solve(sim: CitySimulation) -> void:
+	var sig := _sig_of(sim)
 	var rsig := "%d|%d" % [sim.roads._next_seg_id, sim.roads.segments.size()]
 	if rsig != _acc_sig:
 		_acc.clear()
+		_far.clear()
 		_acc_sig = rsig
-	_solve(sim)
-	version += 1
-	return true
-
-func _solve(sim: CitySimulation) -> void:
 	var roads := sim.roads
+	var n_it := 0
 	var base: Dictionary = {}
 	var adj: Dictionary = {}          # water graph: key -> [[nbr, w], ...]
 	var sadj: Dictionary = {}         # sewer graph (roads only)
 	for sg in roads.segments.values():
+		n_it += 1
+		if n_it & 31 == 0 and sim.over_budget():
+			await sim.resume_tick
 		var a: int = sg["start_id"]
 		var b: int = sg["end_id"]
 		_union(base, a, b)
 		_edge(adj, a, b, float(sg["length"]))
 		_edge(sadj, a, b, float(sg["length"]))
 	for n in roads.nodes.keys():
+		n_it += 1
+		if n_it & 31 == 0 and sim.over_budget():
+			await sim.resume_tick
 		if not base.has(int(n)):
 			base[int(n)] = int(n)
 	# utility buildings join the network of the road they stand on
@@ -270,6 +301,8 @@ func _solve(sim: CitySimulation) -> void:
 	var touched: Dictionary = {}
 	var resolved: Array = []
 	for l in lines:
+		if sim.over_budget():
+			await sim.resume_tick
 		var ends: Array = []
 		for e in range(2):
 			var tg := _resolve(sim, l["a"] if e == 0 else l["b"], int(l["id"]), l["kind"])
@@ -278,9 +311,14 @@ func _solve(sim: CitySimulation) -> void:
 				if int(t[0]) < 0 and int(t[0]) > -10000000:
 					touched[-int(t[0])] = true
 		resolved.append(ends)
-	for bl in sim.buildings:
-		if bl["zoned"] and not touched.has(int(bl["id"])):
-			continue
+	var members: Array = sim.facilities().duplicate()
+	for tid in touched.keys():
+		var tb: Dictionary = sim.get_building(int(tid))
+		if not tb.is_empty() and tb["zoned"]:
+			members.append(tb)
+	for bl in members:
+		if sim.over_budget():
+			await sim.resume_tick
 		var k := _bkey(int(bl["id"]))
 		if not base.has(k):
 			base[k] = k
@@ -318,8 +356,10 @@ func _solve(sim: CitySimulation) -> void:
 	var gsrc: Dictionary = {}
 	for k in dumps:
 		gsrc[k] = 0.0
-	_gdist = _dijkstra(sadj, gsrc, garbage_reach() * 1.5)
+	var gdist: Dictionary = await _dijkstra(sim, sadj, gsrc, garbage_reach() * 1.5)
 	var pw := base.duplicate()
+	if sim.over_budget():
+		await sim.resume_tick
 	var wt := base.duplicate()
 	for li in range(lines.size()):
 		var l: Dictionary = lines[li]
@@ -338,16 +378,22 @@ func _solve(sim: CitySimulation) -> void:
 				if l["kind"] == "water":
 					_edge(adj, ke, int(tgt[0]), float(tgt[1]))
 					_edge(sadj, ke, int(tgt[0]), float(tgt[1]))
-	_proot.clear()
-	_wroot.clear()
+	var proot: Dictionary = {}
+	var wroot: Dictionary = {}
 	for k in pw.keys():
-		_proot[k] = _find(pw, int(k))
+		n_it += 1
+		if n_it & 31 == 0 and sim.over_budget():
+			await sim.resume_tick
+		proot[k] = _find(pw, int(k))
 	for k in wt.keys():
-		_wroot[k] = _find(wt, int(k))
+		n_it += 1
+		if n_it & 31 == 0 and sim.over_budget():
+			await sim.resume_tick
+		wroot[k] = _find(wt, int(k))
 	# Track active power generation (MW) per connected power grid root
-	_pgen_roots.clear()
+	var pgen: Dictionary = {}
 	var outage_bid: int = int(sim.state.get("outage_bid", -1)) if int(sim.state.get("outage_days", 0)) > 0 else -1
-	for bl in sim.buildings:
+	for bl in members:
 		if bl["status"] != "active" or int(bl["id"]) == outage_bid:
 			continue
 		var sp_p: Dictionary = CitySimulation.BUILDING_SPECS[bl["type"]]
@@ -355,41 +401,50 @@ func _solve(sim: CitySimulation) -> void:
 		if p_mw <= 0.0:
 			continue
 		var bk := _bkey(int(bl["id"]))
-		var pr: int = int(_proot.get(bk, 0))
+		var pr: int = int(proot.get(bk, 0))
 		if pr == 0:
 			var acc_p := access_of(sim, bl)
 			if not acc_p.is_empty() and roads.segments.has(int(acc_p[0])):
 				var sg_p: Dictionary = roads.segments[int(acc_p[0])]
-				pr = int(_proot.get(int(sg_p["start_id"]), 0))
+				pr = int(proot.get(int(sg_p["start_id"]), 0))
 		if pr != 0:
-			_pgen_roots[pr] = float(_pgen_roots.get(pr, 0.0)) + p_mw
-	_line_resolved.clear()
+			pgen[pr] = float(pgen.get(pr, 0.0)) + p_mw
+	var line_resolved: Dictionary = {}
 	var sig_parts: PackedStringArray = [str(lines_version)]
 	for li in range(lines.size()):
 		var l: Dictionary = lines[li]
 		var lid: int = int(l["id"])
 		var a_ok: bool = not (resolved[li][0] as Array).is_empty()
 		var b_ok: bool = not (resolved[li][1] as Array).is_empty()
-		_line_resolved[lid] = [a_ok, b_ok]
+		line_resolved[lid] = [a_ok, b_ok]
 		if l["kind"] == "power":
-			var lr: int = int(_proot.get(_lkey(lid, 0), 0))
-			var live_b: bool = float(_pgen_roots.get(lr, 0.0)) > 0.0
+			var lr: int = int(proot.get(_lkey(lid, 0), 0))
+			var live_b: bool = float(pgen.get(lr, 0.0)) > 0.0
 			sig_parts.append("%d:%d%d%d" % [lid, 1 if live_b else 0, 1 if a_ok else 0, 1 if b_ok else 0])
-	status_sig = "|".join(sig_parts)
 	# water pressure comes from pumps and from reservoirs (배수지) on a network that has a pump feeding it
 	var srcs: Dictionary = {}
 	var fed: Dictionary = {}
 	for k in pumps:
 		srcs[k] = 0.0
-		fed[_wroot.get(k, k)] = true
+		fed[wroot.get(k, k)] = true
 	for k in reservoirs:
-		if fed.has(_wroot.get(k, k)):
+		if fed.has(wroot.get(k, k)):
 			srcs[k] = 0.0
-	_wdist = _dijkstra(adj, srcs, water_reach() * 4.0)
+	var wdist: Dictionary = await _dijkstra(sim, adj, srcs, water_reach() * 4.0)
 	var ssrc: Dictionary = {}
 	for k in plants:
 		ssrc[k] = 0.0
-	_sdist = _dijkstra(sadj, ssrc, sewer_reach() * 2.0)
+	var sdist: Dictionary = await _dijkstra(sim, sadj, ssrc, sewer_reach() * 2.0)
+	_proot = proot
+	_wroot = wroot
+	_pgen_roots = pgen
+	_line_resolved = line_resolved
+	status_sig = "|".join(sig_parts)
+	_gdist = gdist
+	_wdist = wdist
+	_sdist = sdist
+	_sig = sig
+	version += 1
 
 func line_power_status(sim: CitySimulation, line_id: int) -> Dictionary:
 	update(sim)
@@ -439,13 +494,17 @@ static func _edge(adj: Dictionary, a: int, b: int, w: float) -> void:
 	adj[b].append([a, w])
 
 # Multi-source Dijkstra with a binary heap of [dist, key]
-static func _dijkstra(adj: Dictionary, srcs: Dictionary, cap: float) -> Dictionary:
+static func _dijkstra(sim: CitySimulation, adj: Dictionary, srcs: Dictionary, cap: float) -> Dictionary:
 	var dist: Dictionary = {}
 	var heap: Array = []
 	for k in srcs.keys():
 		dist[k] = float(srcs[k])
 		_hpush(heap, [float(srcs[k]), int(k)])
+	var n_it := 0
 	while not heap.is_empty():
+		n_it += 1
+		if n_it & 31 == 0 and sim.over_budget():
+			await sim.resume_tick
 		var top: Array = _hpop(heap)
 		var d: float = top[0]
 		var u: int = top[1]

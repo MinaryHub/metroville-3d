@@ -1636,6 +1636,66 @@ func _build_tech_campus(root: Node3D, w: float, d: float, h: float, rng: RandomN
 var collect_out = null
 var collect_xf := Transform3D.IDENTITY
 
+# When far_on is set, batch() also describes every sizeable part as a coloured box (FarView, 16 floats each)
+var far_on := false
+var far_xf := Transform3D.IDENTITY     # root node -> FarView tile
+var far_min := 6.0                     # smaller parts are left out
+var far_out := PackedFloat32Array()
+var _far_tmp: Array = []
+var _far_cols: Dictionary = {}
+
+# Average linear colour of a material; a = 0 plain, 0.25 masonry facade, 1 curtain wall, < 0 not drawn far away
+func _far_color(mat: Material) -> Color:
+	if _far_cols.has(mat):
+		return _far_cols[mat]
+	var c := Color(0.35, 0.35, 0.34, 0.0)
+	if mat is StandardMaterial3D:
+		var sm: StandardMaterial3D = mat
+		c = sm.albedo_color.srgb_to_linear()
+		c.a = 0.0 if sm.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED or sm.albedo_color.a > 0.8 else -1.0
+	elif mat is ShaderMaterial and facade_mats.has(mat):
+		c = (mat.get_shader_parameter("facade_color") as Color).srgb_to_linear()
+		c.a = 0.25 if float(mat.get_shader_parameter("punched")) > 0.5 else 1.0
+	elif mat is ShaderMaterial and mat.get_shader_parameter("base_tint") != null:
+		c = Color(0.10, 0.19, 0.06, 0.0)
+	_far_cols[mat] = c
+	return c
+
+func _far_emit(attr: Variant) -> void:
+	for pt in _far_tmp:
+		var mesh: Mesh = pt[0]
+		var xf: Transform3D = pt[2]
+		var ab := mesh.get_aabb()
+		var sz := ab.size
+		var ctr := ab.get_center()
+		if mesh is CylinderMesh:
+			sz *= Vector3(0.88, 1.0, 0.88)
+		elif mesh is SphereMesh:
+			sz *= 0.8
+		elif mesh is PrismMesh:
+			ctr.y -= sz.y * 0.2
+			sz.y *= 0.6
+		var bx := xf.basis.x * sz.x
+		var by := xf.basis.y * sz.y
+		var bz := xf.basis.z * sz.z
+		var l := [bx.length(), by.length(), bz.length()]
+		l.sort()
+		if l[2] < far_min or l[1] < 1.6 or (mesh is ArrayMesh and l[0] < 1.0):
+			continue
+		var c := _far_color(pt[1])
+		if c.a < 0.0:
+			continue
+		if c.a > 0.1 and attr != null:
+			var at: Color = attr
+			c = Color(c.r * at.r * 0.86, c.g * at.g * 0.86, c.b * at.b * 0.86, c.a)
+			if c.a < 0.75 and fposmod(float((255 - int(round(at.a * 255.0))) % 64) * 0.15625 * 1.7, 1.0) < 0.55:
+				c.a = 0.5   # green roof, as the facade shader picks it
+		var o := far_xf * (xf * ctr)
+		var fb := far_xf.basis
+		bx = fb * bx; by = fb * by; bz = fb * bz
+		far_out.append_array([bx.x, by.x, bz.x, o.x, bx.y, by.y, bz.y, o.y, bx.z, by.z, bz.z, o.z, c.r, c.g, c.b, c.a])
+	_far_tmp.clear()
+
 static func append_arrays(dst: Dictionary, arr: Array, xf: Transform3D) -> void:
 	if dst.is_empty():
 		dst["v"] = PackedVector3Array()
@@ -1764,6 +1824,8 @@ func batch(root: Node3D, chunk_size: float = 0.0, facade_attr: Variant = null) -
 	var order: Array = []
 	var to_free: Array = []
 	_collect(root, Transform3D.IDENTITY, groups, order, to_free, chunk_size)
+	if far_on:
+		_far_emit(facade_attr)
 	if order.is_empty():
 		return
 	if collect_out != null:
@@ -1882,7 +1944,10 @@ func _collect(node: Node, xf: Transform3D, groups: Dictionary, order: Array, to_
 				groups[key] = {"st": st, "mat": mat, "nodes": [], "count": 0, "chunk": ck, "parts": []}
 				order.append(key)
 			var g: Dictionary = groups[key]
-			(g["st"] as SurfaceTool).append_from(_canonical_mesh(mi.mesh), 0, cxf)
+			var cmesh := _canonical_mesh(mi.mesh)
+			(g["st"] as SurfaceTool).append_from(cmesh, 0, cxf)
+			if far_on and (chunk_size <= 0.0 or not (cmesh is ArrayMesh)):
+				_far_tmp.append([cmesh, mat, cxf])
 			if mat is ShaderMaterial:
 				g["parts"].append([mi.mesh == _unit_box, cxf])
 			g["nodes"].append(mi)

@@ -13,6 +13,7 @@ var sky_mat: ShaderMaterial
 var water_mat: ShaderMaterial
 var terrain_mat: ShaderMaterial
 var outer_mat: ShaderMaterial
+var ground: CityGround           # yards, gardens and street light around the buildings
 var cam_attr: CameraAttributesPractical
 var probe: ReflectionProbe
 var _probe_timer: float = 0.0
@@ -121,6 +122,13 @@ var _left_pressed_on_world: bool = false
 var _staged_retap_pending: bool = false
 var _staged_press_pos: Vector2 = Vector2.ZERO
 # MV_PROFILE=1: per-section frame cost report every 5 s (--speed=N also sets the sim speed for profiling)
+var quick: QuickTools
+var _stroke_from := Vector2.INF      # where the press that started a road / line was
+var _no_click_until: int = 0
+var _hold_t0: int = 0
+var _hover_bid: int = -1
+var _hover_t := 0.0
+var _hover_since: int = 0
 var _prof: bool = OS.has_environment("MV_PROFILE")
 var _prof_acc: Dictionary = {}
 var _prof_frames: int = 0
@@ -156,6 +164,9 @@ func _ready() -> void:
 	renderer = CityRenderer.new()
 	add_child(renderer)
 	renderer.terrain_mat = terrain_mat
+	ground = CityGround.new()
+	add_child(ground)
+	ground.setup(sim, [terrain_mat], 1024 if is_mobile() else 2048)
 	_setup_reflection_probe()
 
 	cam = SkylinesCamera.new()
@@ -208,6 +219,14 @@ func _ready() -> void:
 			undo.single("건물 철거", _rect_at(bb["pos"], 30.0), func(): return sim.bulldoze_by_id(bid))
 	)
 	hud.undo_requested.connect(_undo)
+	hud.redo_requested.connect(_redo)
+	quick = QuickTools.new()
+	add_child(quick)
+	quick.setup(self)
+	_load_controls()
+	hud.controls_changed.connect(_on_controls_changed)
+	hud.keys_requested.connect(quick.show_keys)
+	hud.find_requested.connect(quick.open_finder)
 	cam.user_panned.connect(func(): if _follow_veh_id > 0 or _follow_ped_id > 0: _stop_follow(false))
 	hud.inspector_closed.connect(func(): _stop_follow(false); _clear_route_view())
 	hud.building_routes_toggled.connect(func(bid, show): _set_building_routes(bid, show))
@@ -266,10 +285,13 @@ func _ready() -> void:
 		else: cam.set_downtown_view()
 	)
 
-	sim.world_changed.connect(func(): undo.clear(); hud.set_undo_available(false); _stop_follow(false); _clear_route_view(); _relocate_bid = -1; renderer.update_road_guides([]); hud.close_inspector())
+	sim.world_changed.connect(func(): undo.clear(); hud.set_undo_available(false); hud.set_redo_available(false); _stop_follow(false); _clear_route_view(); _relocate_bid = -1; renderer.update_road_guides([]); hud.close_inspector())
 	sim.world_changed.connect(_on_world_changed)
+	sim.world_changed.connect(func(): ground.mark())
 	sim.roads_changed.connect(func(): if not _busy: renderer.request_roads_rebuild(sim); _probe_dirty = true)
 	sim.roads_changed.connect(func(): if not _busy: renderer.mark_lines_dirty())
+	for sg in [sim.roads_changed, sim.building_added, sim.building_removed]:
+		(sg as Signal).connect(func(_a = null): ground.mark())
 	sim.building_added.connect(func(_b): _probe_dirty = true)
 	sim.building_added.connect(func(b): renderer.note_building(b))
 	hud.quality_changed.connect(func(q): _auto_q = false; _apply_quality(q, true))
@@ -481,6 +503,7 @@ func _on_world_changed() -> void:
 
 # Turn 3D back on, let a few frames compile pipelines under the opaque overlay, then fade out.
 func _end_loading(g: int) -> void:
+	ground.rebuild_now()
 	get_viewport().disable_3d = false
 	loading.set_progress(0.97, "그래픽 준비 중…")
 	for i in range(3):
@@ -1240,6 +1263,9 @@ func _process(delta: float) -> void:
 		pt = _pmark("1s_zones", pt)
 
 	_update_hover()
+	_inspect_hover(delta)
+	if _active_touch_idx >= 0:
+		_long_press_tick()
 	pt = _pmark("hover", pt)
 	if _drawprobe_i >= 0:
 		_drawprobe_step()
@@ -1278,7 +1304,11 @@ func _process(delta: float) -> void:
 			# scripted screenshots: finish queued building meshes first
 			renderer.flush_build_queue(true)
 			renderer.flush_shadow_proxies(true)
+			ground.rebuild_now()
 			_shot_frames_left = 4
+		elif _shot_frames_left == 1 and renderer.greens.pending():
+			renderer.greens.flush(cam.target, 24)
+			_shot_frames_left = 2
 		if _shot_frames_left == 0:
 			var img := get_viewport().get_texture().get_image()
 			var err := img.save_png(_shot_path)
@@ -1934,6 +1964,8 @@ func _update_road_hover() -> void:
 
 # Esc, the touch "cancel" button and Android back: undo the innermost thing that is open
 func _cancel_action() -> bool:
+	if quick.cancel():
+		return true
 	if hud.close_confirm():
 		return true
 	if hud.council.cancel():
@@ -2054,12 +2086,36 @@ func _unhandled_input(event: InputEvent) -> void:
 				fo.release_focus()
 				get_viewport().set_input_as_handled()
 			return
-		if event.keycode == KEY_Z and (event.ctrl_pressed or event.meta_pressed) and not event.shift_pressed and not event.alt_pressed:
-			_undo()
+		var ctrl: bool = event.ctrl_pressed or event.meta_pressed
+		if ctrl and event.keycode == KEY_Z and not event.alt_pressed:
+			if event.shift_pressed:
+				_redo()
+			else:
+				_undo()
 			return
-		if event.ctrl_pressed or event.alt_pressed or event.meta_pressed:
+		var digit: int = event.keycode - KEY_0
+		if digit >= 1 and digit <= 9 and (ctrl or event.shift_pressed) and not event.alt_pressed:
+			if ctrl:
+				quick.store_view(digit)
+			else:
+				quick.go_view(digit)
+			return
+		if ctrl and event.keycode == KEY_Y:
+			_redo()
+			return
+		if ctrl and event.keycode == KEY_F:
+			quick.open_finder()
+			get_viewport().set_input_as_handled()
+			return
+		if ctrl or event.alt_pressed:
 			return
 		match event.keycode:
+			KEY_SLASH:
+				quick.open_finder()
+				get_viewport().set_input_as_handled()
+			KEY_C: quick.eyedropper(_mouse_pos)
+			KEY_F: _focus_selected()
+			KEY_F10: quick.show_keys()
 			KEY_SPACE: _set_speed(0.0 if _speed_mult > 0.0 else 1.0)
 			KEY_1: _set_speed(1.0)
 			KEY_2: _set_speed(2.5)
@@ -2106,8 +2162,18 @@ func _unhandled_input(event: InputEvent) -> void:
 				_staged_retap_pending = false
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			if not mb.pressed and cam.allow_right_orbit and cam.orbit_drag_px < 6.0 and not _map_mode:
+				# a click without a drag: the quick menu, or drop the tool in hand
+				if _tool == "inspect":
+					quick.open_ring(mb.position)
+				else:
+					_cancel_action()
+				return
 			if (_tool == "road" or _tool == "uline" or _tool == "quay") and mb.pressed:
-				_cancel_draw()
+				if _draw_has_start or _uline_a != Vector3.INF or _quay_a != Vector3.INF:
+					_cancel_draw()
+				else:
+					hud.reset_tools()
 			elif _tool == "terraform" and _sub == "flatten" and mb.pressed:
 				var hit := _raycast_ground(mb.position)
 				if hit["hit"]:
@@ -2145,6 +2211,23 @@ func _unhandled_input(event: InputEvent) -> void:
 			var was_world := _left_pressed_on_world
 			_left_pressed_on_world = false
 			_end_drag_action()
+			# press at one end, drag, let go at the other: roads and lines are laid in one stroke
+			if was_world and _stroke_from != Vector2.INF and not _pointer_is_touch and mb.position.distance_to(_stroke_from) > 28.0:
+				var sh := _raycast_ground(mb.position)
+				if sh["hit"]:
+					_stroke_from = Vector2.INF
+					_hover_world = sh["pos"]
+					_hover_valid = true
+					if _tool == "road":
+						_update_road_hover()
+						_road_click()
+						if not (_curved and _draw_has_mid):
+							_draw_has_start = false
+					elif _tool == "uline":
+						_uline_click(sh["pos"])
+						_uline_a = Vector3.INF
+					_after_undoable()
+			_stroke_from = Vector2.INF
 			if _staged_retap_pending:
 				_staged_retap_pending = false
 				if was_world and _staged_active and _staged_pos.is_finite() and mb.position.distance_to(_staged_press_pos) <= 14.0:
@@ -2153,6 +2236,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _map_mode:
 				return
 			if was_world and _tool == "inspect" and cam.left_drag_moved_px < 8.0:
+				if Time.get_ticks_msec() < _no_click_until:
+					return
 				if _iso_mode != "":
 					var ih := _raycast_ground(mb.position)
 					if ih["hit"]:
@@ -2204,6 +2289,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 		_hover_world = hit["pos"]
 		_hover_valid = true
+		if mb.double_click and _tool == "inspect" and not _map_mode and _iso_mode == "":
+			_dive_to(mb.position, hit["pos"])
+			return
 		if _sample_h_armed and _tool == "terraform" and _sub == "flatten":
 			_tf_target_h = TerrainField.sample_height(hit["pos"].x, hit["pos"].z)
 			_tf_has_target = true
@@ -2232,6 +2320,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		match _tool:
 			"road":
 				_update_road_hover()
+				if not _draw_has_start:
+					_stroke_from = mb.position
 				_road_click()
 			"prefab", "build", "relocate", "complex", "newtown":
 				_execute_placement(hit["pos"])
@@ -2248,18 +2338,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				sim.redevelop_at(hit["pos"], REDEVELOP_R)
 			"uline":
 				if _uline_a == Vector3.INF:
-					if sim.util.endpoint_target(sim, hit["pos"], _sub) == "":
-						sim.notify.emit("발전·취수 시설, 도로 또는 다른 선의 끝에서 시작하세요", "error")
-					else:
-						_uline_a = hit["pos"]
-				elif str(undo.single("송전선·상수도관", _rect_at(hit["pos"], 10.0), func(): return sim.build_utility_line(_sub, _uline_a, hit["pos"]), true)) == "":
-					if _sub == "power" and not sim.util.lines.is_empty():
-						var nl: Dictionary = sim.util.lines[sim.util.lines.size() - 1]
-						renderer.refresh_utility(sim)
-						var pst := sim.util.line_power_status(sim, int(nl["id"]))
-						hud.toast("송전선 연결: %s" % str(pst.get("label", "")))
-					# chain: the next line starts where this one ended
-					_uline_a = hit["pos"]
+					_stroke_from = mb.position
+				_uline_click(hit["pos"])
 			"district":
 				_painting = 1
 				_last_paint_pos = hit["pos"]
@@ -2340,6 +2420,107 @@ func _unhandled_input(event: InputEvent) -> void:
 					renderer.clear_hover(sim)
 		_after_undoable()
 
+# First click: one end of a power line / water main; second: build it and go on from there
+func _uline_click(at: Vector3) -> void:
+	if _uline_a == Vector3.INF:
+		if sim.util.endpoint_target(sim, at, _sub) == "":
+			sim.notify.emit("발전·취수 시설, 도로 또는 다른 선의 끝에서 시작하세요", "error")
+		else:
+			_uline_a = at
+	elif str(undo.single("송전선·상수도관", _rect_at(at, 10.0), func(): return sim.build_utility_line(_sub, _uline_a, at), true)) == "":
+		if _sub == "power" and not sim.util.lines.is_empty():
+			var nl: Dictionary = sim.util.lines[sim.util.lines.size() - 1]
+			renderer.refresh_utility(sim)
+			var pst := sim.util.line_power_status(sim, int(nl["id"]))
+			hud.toast("송전선 연결: %s" % str(pst.get("label", "")))
+		# chain: the next line starts where this one ended
+		_uline_a = at
+
+# Double click / double tap: go down to that place (a building: frame it)
+func _dive_to(at: Vector2, ground_pos: Vector3) -> void:
+	_no_click_until = Time.get_ticks_msec() + 450
+	_stop_follow(false)
+	var b := _pick_building(at)
+	if not b.is_empty() and cam.distance > 260.0:
+		cam.fly_to(b["pos"], clampf(float(b["h"]) * 2.6 + 90.0, 120.0, maxf(120.0, cam.distance * 0.6)))
+	else:
+		cam.fly_to(ground_pos, maxf(cam.distance * 0.45, 45.0))
+
+# F: the camera goes to what is selected
+func _focus_selected() -> void:
+	var b := sim.get_building(hud.inspected_building())
+	if not b.is_empty():
+		cam.fly_to(b["pos"], clampf(float(b["h"]) * 2.6 + 90.0, 120.0, 900.0))
+	elif _hover_valid:
+		cam.fly_to(_hover_world, maxf(cam.distance * 0.6, 120.0))
+
+# Holding one finger still opens the quick menu
+func _long_press_tick() -> void:
+	if _active_touch_idx < 0 or _tool != "inspect" or _map_mode or cam.is_multi_touching or cam.tap_zooming() or not _left_pressed_on_world:
+		_hold_t0 = 0
+		return
+	if cam.left_drag_moved_px > 8.0:
+		_hold_t0 = 0
+		return
+	if _hold_t0 == 0:
+		_hold_t0 = Time.get_ticks_msec()
+	elif Time.get_ticks_msec() - _hold_t0 > 430:
+		_hold_t0 = 0
+		_left_pressed_on_world = false
+		cam.cancel_drags()
+		QuickTools.buzz(28)
+		quick.open_ring(_mouse_pos, true)
+
+# Mouse pointer resting on something: outline it, and say what it is
+func _inspect_hover(delta: float) -> void:
+	if _pointer_is_touch or is_mobile() or _tool != "inspect" or _map_mode or _iso_mode != "" or quick.ring_open() or quick.find_open() \
+			or cam._dragging_pan or cam._dragging_orbit or cam.flying() or DisplayServer.get_name() == "headless":
+		if _hover_bid > 0:
+			_hover_bid = -1
+			renderer.clear_hover(sim)
+			hud.hide_tooltip()
+		return
+	_hover_t += delta
+	if _hover_t < 0.08:
+		return
+	_hover_t = 0.0
+	var b: Dictionary = {}
+	if not hud.is_pointer_over_ui(_mouse_pos) and cam.current_distance() < 2600.0:
+		b = _pick_building(_mouse_pos)
+	var bid := int(b["id"]) if not b.is_empty() else -1
+	if bid != _hover_bid:
+		_hover_bid = bid
+		_hover_since = Time.get_ticks_msec()
+		hud.hide_tooltip()
+		if bid > 0:
+			renderer.set_hover(sim, bid, -1)
+		else:
+			renderer.clear_hover(sim)
+	elif bid > 0 and Time.get_ticks_msec() - _hover_since > 320:
+		var tip := CitySimulation.display_name(b)
+		if str(b["status"]) == "building":
+			tip += "\n공사 중"
+		elif not (b.get("problems", []) as Array).is_empty():
+			tip += "\n⚠ " + CitySimulation.problem_name(str(b["problems"][0]))
+		hud.show_tooltip(tip, _mouse_pos)
+
+func _load_controls() -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS_PATH)
+	cam.speed = clampf(float(cfg.get_value("controls", "speed", 1.0)), 0.4, 2.5)
+	cam.edge_scroll = bool(cfg.get_value("controls", "edge", false))
+	QuickTools.haptics = bool(cfg.get_value("controls", "haptics", true))
+	hud.sync_controls(cam.speed, cam.edge_scroll, QuickTools.haptics)
+
+func _on_controls_changed(key: String, v: Variant) -> void:
+	match key:
+		"speed": cam.speed = float(v)
+		"edge": cam.edge_scroll = bool(v)
+		"haptics":
+			QuickTools.haptics = bool(v)
+			QuickTools.buzz(30)
+	_save_setting("controls", key, v)
+
 func _apply_tree_brush(pos: Vector3) -> void:
 	if _sub == "erase":
 		sim.erase_trees(pos, _land_brush_r)
@@ -2408,23 +2589,34 @@ static func _rect_at(p: Vector3, r: float) -> Rect2:
 
 func _after_undoable() -> void:
 	hud.set_undo_available(undo.can_undo(), undo.last_label())
+	hud.set_redo_available(undo.can_redo(), undo.redo_label())
 
 # Ctrl+Z / undo button: revert the most recent player action
 func _undo() -> void:
+	_step_history(false)
+
+# Ctrl+Y / Ctrl+Shift+Z: do it again
+func _redo() -> void:
+	_step_history(true)
+
+func _step_history(again: bool) -> void:
 	if _busy:
 		return
 	_cancel_draw()
 	_painting = 0
 	_bulldozing = false
-	var label := undo.undo()
-	if label != "":
-		audio.play("undo")
+	var label := undo.redo() if again else undo.undo()
 	renderer.clear_hover(sim)
 	hud.set_undo_available(undo.can_undo(), undo.last_label())
-	if label == "":
-		hud.toast("되돌릴 작업이 없습니다")
+	hud.set_redo_available(undo.can_redo(), undo.redo_label())
+	if label == "₩":
+		hud.toast("다시 실행할 자금이 부족합니다")
+	elif label == "":
+		hud.toast("다시 실행할 작업이 없습니다" if again else "되돌릴 작업이 없습니다")
 	else:
-		hud.toast("실행 취소: %s" % label)
+		audio.play("undo")
+		QuickTools.buzz()
+		hud.toast(("다시 실행: %s" if again else "실행 취소: %s  (Ctrl+Y 다시 실행)") % label if not hud.compact else ("다시 실행: %s" if again else "실행 취소: %s") % label)
 
 # Ray-vs-oriented-box picking so tall towers can be clicked anywhere on their facade
 func _pick_building(screen_pos: Vector2) -> Dictionary:
@@ -2432,7 +2624,7 @@ func _pick_building(screen_pos: Vector2) -> Dictionary:
 	var dir := cam.project_ray_normal(screen_pos)
 	var best: Dictionary = {}
 	var best_t := INF
-	for b in sim.buildings:
+	for b in _buildings_along(from, dir):
 		var bp: Vector3 = b["pos"]
 		var yaw: float = b["yaw"]
 		var inv := Basis(Vector3.UP, yaw).inverse()
@@ -2463,6 +2655,36 @@ func _pick_building(screen_pos: Vector2) -> Dictionary:
 			best = b
 	return best
 
+# The buildings near the part of the ray that runs between the ground and the tallest roofs
+func _buildings_along(from: Vector3, dir: Vector3) -> Array:
+	var hit := TerrainField.raycast(from, dir)
+	var t1: float = from.distance_to(hit["pos"]) + 60.0 if hit["hit"] else 9000.0
+	var t0 := 0.0
+	if dir.y < -0.02:
+		t0 = maxf(0.0, (from.y - 900.0) / -dir.y)
+	var g := CitySimulation.B_GRID
+	if sim.buildings.size() < 200 or t1 - t0 > g * 90.0:
+		return sim.buildings
+	var been := {}
+	var added := {}
+	var out: Array = []
+	var t := t0
+	while true:
+		var p := from + dir * minf(t, t1)
+		var c := Vector2i(int(floor(p.x / g)), int(floor(p.z / g)))
+		if not been.has(c):
+			been[c] = true
+			for ox in range(-1, 2):
+				for oz in range(-1, 2):
+					var k := c + Vector2i(ox, oz)
+					if not added.has(k):
+						added[k] = true
+						out.append_array(sim._b_grid.get(k, []))
+		if t >= t1:
+			break
+		t += g * 0.5
+	return out
+
 func _raycast_ground(screen_pos: Vector2) -> Dictionary:
 	var from := cam.project_ray_origin(screen_pos)
 	var dir := cam.project_ray_normal(screen_pos)
@@ -2492,7 +2714,7 @@ func _apply_lighting() -> void:
 		LightPreset.DAY:
 			elev = 42.0; azim = 38.0; hud.set_lighting_label("주간")
 		LightPreset.SUNSET:
-			elev = 9.0; azim = 250.0; hud.set_lighting_label("석양")
+			elev = 13.0; azim = 248.0; hud.set_lighting_label("석양")
 		LightPreset.NIGHT:
 			elev = -16.0; azim = 290.0; hud.set_lighting_label("야경")
 		LightPreset.AUTO:
@@ -2505,12 +2727,13 @@ func _apply_lighting() -> void:
 	var sunset := clampf(1.0 - absf(elev - 8.0) / 16.0, 0.0, 1.0) * (1.0 - night)
 
 	sun_light.rotation_degrees = Vector3(-maxf(6.0, absf(elev)) if night < 0.99 else -40.0, azim, 0.0)
-	var sun_col := Color(1.0, 0.95, 0.88).lerp(Color(1.0, 0.58, 0.30), sunset).lerp(Color(0.40, 0.52, 0.80), night)
+	# Golden hour: warm sun against cool blue shade, not one brown wash over everything
+	var sun_col := Color(1.0, 0.95, 0.88).lerp(Color(1.0, 0.70, 0.42), sunset).lerp(Color(0.46, 0.58, 0.88), night)
 	sun_light.light_color = sun_col
-	sun_light.light_energy = lerpf(lerpf(1.85, 1.55, sunset), 0.42, night)
+	sun_light.light_energy = lerpf(lerpf(1.95, 2.45, sunset), 0.62, night)
 
-	var top_col := Color(0.15, 0.38, 0.76).lerp(Color(0.20, 0.26, 0.48), sunset).lerp(Color(0.01, 0.025, 0.07), night)
-	var hor_col := Color(0.64, 0.79, 0.94).lerp(Color(0.98, 0.62, 0.40), sunset).lerp(Color(0.05, 0.09, 0.17), night)
+	var top_col := Color(0.15, 0.38, 0.76).lerp(Color(0.24, 0.36, 0.64), sunset).lerp(Color(0.012, 0.03, 0.085), night)
+	var hor_col := Color(0.64, 0.79, 0.94).lerp(Color(1.0, 0.74, 0.52), sunset).lerp(Color(0.06, 0.105, 0.20), night)
 	# Weather: overcast rain and yellow-grey fine-dust haze (미세먼지)
 	var rain: float = sim.state.get("rain", 0.0)
 	var pm_f := clampf((float(sim.state.get("pm25", 20.0)) - 25.0) / 60.0, 0.0, 1.0)
@@ -2539,7 +2762,8 @@ func _apply_lighting() -> void:
 		# lands where the single-pass renderers do instead of clipping every sunlit wall to white
 		sun_light.light_energy *= lerpf(GL_SHADOWED_SUN, 0.45, night)
 	var env := world_env.environment
-	env.fog_light_color = hor_col.lerp(Color(0.75, 0.82, 0.90), 0.3 * (1.0 - night) * (1.0 - pm_f)).lerp(Color(0.62, 0.56, 0.62), sunset * 0.55)
+	env.fog_light_color = hor_col.lerp(Color(0.75, 0.82, 0.90), 0.3 * (1.0 - night) * (1.0 - pm_f)).lerp(Color(0.80, 0.70, 0.70), sunset * 0.6)
+	env.fog_sun_scatter = lerpf(0.22, 0.10, sunset)
 	# Lighting state for the shaders' analytic reflections (glass, water, wet asphalt)
 	var tl := top_col.srgb_to_linear()
 	var hl := hor_col.srgb_to_linear() + Color(0.030, 0.022, 0.018) * night   # city glow mirrored by glass and water
@@ -2548,9 +2772,9 @@ func _apply_lighting() -> void:
 	RenderingServer.global_shader_parameter_set("sun_dir", sun_light.basis.z.normalized())
 	RenderingServer.global_shader_parameter_set("city_wet", clampf(rain * 1.3, 0.0, 1.0))
 	# Strong sun over a moderate blue fill keeps form and shadow; at night moonlight plus sky glow keeps the land readable
-	env.ambient_light_color = Color(0.50, 0.60, 0.75).lerp(Color(0.62, 0.50, 0.56), sunset).lerp(Color(0.24, 0.32, 0.52), night)
-	env.ambient_light_energy = lerpf(lerpf(0.62, 0.72, sunset), 1.2, night)
-	env.tonemap_exposure = lerpf(lerpf(0.70, 0.80, sunset), 1.1, night)
+	env.ambient_light_color = Color(0.50, 0.60, 0.75).lerp(Color(0.46, 0.52, 0.78), sunset).lerp(Color(0.26, 0.36, 0.64), night)
+	env.ambient_light_energy = lerpf(lerpf(0.66, 0.78, sunset), 1.45, night)
+	env.tonemap_exposure = lerpf(lerpf(0.74, 0.84, sunset), 1.15, night)
 	if RenderingServer.get_rendering_device() == null:
 		env.tonemap_exposure *= lerpf(1.32, 1.35, night)
 		env.adjustment_saturation = 1.0
@@ -2624,8 +2848,8 @@ func _setup_environment_and_sun() -> void:
 	env.fog_sky_affect = 0.18
 	env.fog_sun_scatter = 0.22
 	env.adjustment_enabled = true
-	env.adjustment_saturation = 1.10
-	env.adjustment_contrast = 1.05
+	env.adjustment_saturation = 1.14
+	env.adjustment_contrast = 1.08
 	env.adjustment_brightness = 1.0
 
 	# Signed-distance-field global illumination (multi-bounce sky & sun light), toggled by quality preset
@@ -2729,6 +2953,7 @@ func _setup_terrain_and_water() -> void:
 	water_mat.shader = load("res://shaders/cities_water.gdshader")
 	water_mat.set_shader_parameter("ripple_tex", TextureKit.water_ripples())
 	water_mat.set_shader_parameter("swell_tex", TextureKit.water_swell())
+	water_mat.set_shader_parameter("height_tex", TerrainField.height_texture())
 	var water_mi := MeshInstance3D.new()
 	water_mi.name = "RiverAndSeaWater"
 	water_mi.mesh = w_mesh
@@ -2744,16 +2969,23 @@ func _setup_terrain_and_water() -> void:
 	flood_mi.visible = false
 	add_child(flood_mi)
 
+	# The sea beyond the map: a frame around it, so that nothing shows through at the river banks inside
 	var outer_sea := MeshInstance3D.new()
-	var sea_plane := PlaneMesh.new()
-	sea_plane.size = Vector2(90000.0, 90000.0)
 	var sea_mat := StandardMaterial3D.new()
 	sea_mat.albedo_color = Color(0.05, 0.18, 0.28)
 	sea_mat.roughness = 0.08
 	sea_mat.metallic = 0.0
-	outer_sea.mesh = sea_plane
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_normal(Vector3.UP)
+	var lo := 24.0
+	var hi := TerrainField.WORLD_SIZE - 24.0
+	var far := 45000.0
+	for r in [[-far, -far, hi + far, lo], [-far, hi, hi + far, hi + far], [-far, lo, lo, hi], [hi, lo, hi + far, hi]]:   # x0, z0, x1, z1
+		for v in [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[1]], [r[2], r[3]], [r[0], r[3]]]:
+			st.add_vertex(Vector3(v[0], TerrainField.WATER_LEVEL - 0.4, v[1]))
+	outer_sea.mesh = st.commit()
 	outer_sea.material_override = sea_mat
-	outer_sea.position = Vector3(TerrainField.WORLD_CENTER, TerrainField.WATER_LEVEL - 0.4, TerrainField.WORLD_CENTER)
 	outer_sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(outer_sea)
 
@@ -3415,6 +3647,11 @@ func _apply_quality(q: int, save: bool) -> void:
 	renderer.road_stream_near = CityRenderer.ROAD_STREAM_NEAR
 	renderer.road_area_budget_usec = 8000
 	renderer.max_icons = 400
+	renderer.greens.radius = [700.0, 950.0, 1300.0, 1700.0][q]
+	renderer.greens.density = [0.6, 0.85, 1.0, 1.15][q]
+	renderer.greens.cars = true
+	renderer.greens.lite = false
+	renderer.greens.budget_usec = 2500
 	renderer.B.mobile_simple = false
 	renderer.B.no_labels = false
 	renderer.B.set_leaf_cards(q >= 1 and not is_mobile() and RenderingServer.get_rendering_device() != null)
@@ -3490,6 +3727,11 @@ func _apply_mobile_quality(q: int, vp: Viewport) -> void:
 	renderer.B.no_labels = q <= 1
 	renderer.head_beams = q >= 2
 	renderer.forest_scale = [0.08, 0.22, 0.50, 1.0][q]
+	renderer.greens.radius = [380.0, 520.0, 750.0, 1000.0][q]
+	renderer.greens.density = [0.45, 0.6, 0.85, 1.0][q]
+	renderer.greens.cars = q >= 1
+	renderer.greens.lite = q <= 1
+	renderer.greens.budget_usec = [700, 900, 1200, 1500][q]
 	renderer.forest_vis_range = [2200.0, 3200.0, 4200.0, 5200.0][q]
 	renderer.road_stream_near = [1800.0, 2000.0, 2200.0, CityRenderer.ROAD_STREAM_NEAR][q]
 	renderer.road_area_budget_usec = [4000, 5000, 6500, 8000][q]
@@ -3678,6 +3920,17 @@ func _parse_cli_screenshot_args() -> void:
 			"--preset=street":
 				cam.target = Vector3(TerrainField.WORLD_CENTER + 330.0, 28.0, TerrainField.WORLD_CENTER + 50.0)
 				cam.yaw_deg = 140.0; cam.pitch_deg = 22.0; cam.distance = 120.0
+			"--preset=finder":
+				quick.open_finder()
+				quick._edit.text = "ㄷㄹ"
+				quick._refresh_find()
+			"--preset=ring":
+				cam.distance = 260.0
+				cam.snap_immediately()
+				await get_tree().process_frame
+				quick.open_ring(get_viewport().get_visible_rect().size * 0.5)
+			"--preset=keys":
+				quick.show_keys()
 			"--preset=more":
 				if hud.compact:
 					hud._toggle_panel(hud._more_panel)

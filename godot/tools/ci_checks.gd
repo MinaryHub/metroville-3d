@@ -945,7 +945,7 @@ func big_city_frames() -> void:
 	TerrainField.set_map("default")
 	TerrainField.ensure_grid()
 
-# v1.32: phone screens: five top buttons, the rest by name, windows clear of the tool dock
+# phone screens: six top buttons, the rest by name, windows clear of the tool dock
 func phone_layout() -> void:
 	var sim := demo()
 	SkylinesHUD.force_compact = true
@@ -957,7 +957,7 @@ func phone_layout() -> void:
 	for b in h._more_grid.get_children():
 		if (b as Control).find_children("*", "Label", true, false).size() == 1 and not (b as Button).tooltip_text.is_empty():
 			named += 1
-	check("phone.top_row", h.compact and top == 5 and named == 9 and h._more_grid.is_ancestor_of(h._tut_targets["stats"]), "top=%d more=%d" % [top, named])
+	check("phone.top_row", h.compact and top == 6 and named == h._more_grid.get_child_count() and named >= 10 and h._more_grid.is_ancestor_of(h._tut_targets["stats"]), "top=%d more=%d" % [top, named])
 	h._toggle_panel(h._more_panel)
 	var shown: bool = h._more_panel.visible
 	(h._tut_targets["stats"] as Button).pressed.emit()
@@ -978,7 +978,7 @@ func phone_layout() -> void:
 	h.free()
 	var d := SkylinesHUD.new()
 	d.setup(sim)
-	check("phone.desktop_row_unchanged", not d.compact and d._top_left.get_child_count() == 10 and d._top_right.get_child_count() == 3)
+	check("phone.desktop_row_unchanged", not d.compact and d._top_left.get_child_count() == 12 and d._top_right.get_child_count() == 3)
 	d.free()
 
 func ai_tools() -> void:

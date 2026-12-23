@@ -12,13 +12,40 @@ uniform sampler2D swell_tex : hint_normal, filter_linear_mipmap_anisotropic, rep
 varying vec3 v_world_pos;
 varying float v_depth;
 
+#ifndef LITE_GFX
+uniform sampler2D height_tex : filter_nearest, repeat_disable;
+uniform float grid_step = 16.0;
+uniform int grid_n = 1025;
+const float DEPTH_M = 9.0;
+
+// Same rounded-off height as the bank in terrain_splat
+float smooth_h(vec2 xz) {
+	vec2 g = xz / grid_step;
+	ivec2 c = ivec2(floor(g + 0.5));
+	vec2 f = g - vec2(c);
+	vec3 wx = vec3(0.5 * (0.5 - f.x) * (0.5 - f.x), 0.75 - f.x * f.x, 0.5 * (0.5 + f.x) * (0.5 + f.x));
+	vec3 wy = vec3(0.5 * (0.5 - f.y) * (0.5 - f.y), 0.75 - f.y * f.y, 0.5 * (0.5 + f.y) * (0.5 + f.y));
+	float s = 0.0;
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) {
+			s += texelFetch(height_tex, clamp(c + ivec2(x, y), ivec2(0), ivec2(grid_n - 1)), 0).r * wx[x + 1] * wy[y + 1];
+		}
+	}
+	return s;
+}
+#endif
+
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_depth = COLOR.r;
 }
 
 void fragment() {
-	if (v_depth <= 0.004) {
+	float depth = v_depth;
+#ifndef LITE_GFX
+	depth = clamp((v_world_pos.y - smooth_h(v_world_pos.xz)) / DEPTH_M, 0.0, 1.0);
+#endif
+	if (depth <= 0.004) {
 		discard;
 	}
 	bool lite = low_gfx > 0.5;
@@ -44,9 +71,9 @@ void fragment() {
 	}
 	vec3 wn = normalize(vec3(slope.x * 0.55, 1.0, slope.y * 0.55));
 
-	float depth_t = smoothstep(0.02, 0.62, v_depth);
+	float depth_t = smoothstep(0.02, 0.62, depth);
 	vec3 body = mix(shallow_color, deep_color, depth_t);
-	body = mix(shore_color, body, smoothstep(0.0, 0.09, v_depth));
+	body = mix(shore_color, body, smoothstep(0.0, 0.09, depth));
 	body *= 1.0 + crest * 0.35;
 
 	float ndotv = clamp(dot(wn, v), 0.0, 1.0);
@@ -61,10 +88,10 @@ void fragment() {
 	vec3 glint = mix(vec3(1.0, 0.92, 0.78), vec3(0.55, 0.68, 1.0) * 0.18, city_night) * spark * (lite ? 0.8 : 0.5) * (1.0 - city_wet);
 
 	float foam = 0.0;
-	float shore = 1.0 - smoothstep(0.004, 0.10, v_depth);
+	float shore = 1.0 - smoothstep(0.004, 0.10, depth);
 	if (shore > 0.0) {
 		// two lines of surf washing in and out along the bank
-		float wash = sin(v_depth * 130.0 + t * 1.6 + (lite ? 0.0 : c_noise(xz * 0.09) * 6.0));
+		float wash = sin(depth * 130.0 + t * 1.6 + (lite ? 0.0 : c_noise(xz * 0.09) * 6.0));
 		float fn = lite ? 0.6 : c_noise(xz * 0.55 + vec2(t * 0.5, -t * 0.3)) * 0.6 + c_noise(xz * 1.9 - t * 0.4) * 0.5;
 		foam = shore * smoothstep(0.35, 1.0, fn * (0.75 + 0.55 * wash) + shore * 0.25);
 	}

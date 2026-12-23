@@ -63,6 +63,8 @@ var mat_signal_green: StandardMaterial3D
 var mat_signal_amber: StandardMaterial3D
 var mat_signal_red: StandardMaterial3D
 var mat_lamp_glow: StandardMaterial3D
+var mat_sky_lobby: StandardMaterial3D    # glazed floors that light up at night
+var mat_panel: StandardMaterial3D        # plain pale cladding
 var mat_beacon_red: StandardMaterial3D
 var mat_preview: StandardMaterial3D
 var mat_awnings: Array[StandardMaterial3D] = []
@@ -90,8 +92,11 @@ const HOUSE_TINTS := [
 	Color(1.0, 0.97, 0.88), Color(1.0, 1.0, 1.0), Color(1.0, 0.92, 0.74), Color(0.86, 0.92, 1.0),
 	Color(0.88, 0.97, 0.86), Color(1.0, 0.86, 0.78), Color(0.84, 0.84, 0.86), Color(0.96, 0.88, 0.96)
 ]
+# Mostly light stone and render with the odd stronger colour, as in a real skyline
 const TOWER_TINTS := [
-	Color(1.0, 1.0, 1.0), Color(0.94, 0.96, 1.0), Color(1.0, 0.96, 0.90), Color(0.90, 0.92, 0.94), Color(1.04, 1.0, 0.94)
+	Color(1.0, 1.0, 1.0), Color(0.94, 0.96, 1.0), Color(1.0, 0.96, 0.90), Color(0.86, 0.88, 0.90), Color(1.0, 0.98, 0.93),
+	Color(0.96, 0.88, 0.74), Color(0.90, 0.80, 0.66), Color(0.80, 0.76, 0.70), Color(0.74, 0.80, 0.88), Color(0.93, 0.76, 0.62),
+	Color(0.82, 0.86, 0.78), Color(0.66, 0.68, 0.71)
 ]
 
 func _init() -> void:
@@ -99,6 +104,7 @@ func _init() -> void:
 
 func set_night_factor(night_val: float) -> void:
 	mat_lamp_glow.emission_energy_multiplier = lerpf(0.5, 4.5, night_val)
+	mat_sky_lobby.emission_energy_multiplier = lerpf(0.05, 2.2, night_val)
 	if mat_neon_red != null:
 		mat_neon_red.emission_energy_multiplier = lerpf(0.4, 5.5, night_val)
 	for m in mat_sign_cols:
@@ -193,7 +199,7 @@ func build_building(b: Dictionary) -> Node3D:
 			"rail_museum": _build_rail_museum(root, w, d, h, str(b.get("name", "")))
 			"substation": _build_substation_bld(root, w, d)
 			"kwater": _build_kwater(root, w, d)
-			"res_high": _build_apartment(root, w, d, h, pick_facade_mat(b), style, rng)
+			"res_high": _build_apartment(root, w, d, h, pick_facade_mat(b), style, rng, int(b["id"]))
 			"res_mid":
 				if us_style(): _build_brownstone(root, w, d, h, style, rng)
 				else: _build_villa(root, w, d, h, style, rng)
@@ -206,7 +212,7 @@ func build_building(b: Dictionary) -> Node3D:
 			"welfare": _build_welfare(root, w, d, h, rng)
 			"com_high", "office", "landmark":
 				var fw := minf(w, d)
-				_build_skyscraper_detail(root, fw * 0.92, fw * 0.92, h, pick_facade_mat(b), btype, lvl, style)
+				_build_skyscraper_detail(root, fw * 0.92, fw * 0.92, h, pick_facade_mat(b), btype, lvl, style, int(b["id"]))
 				if btype != "landmark":
 					_build_plaza_props(root, w, d, rng)
 	if (b["status"] == "active" or b["status"] == "abandoned") and not us_style():
@@ -1144,7 +1150,13 @@ func _build_shop(root: Node3D, w: float, d: float, h: float, style: int, rng: Ra
 # ---------------------------------------------------------------------------
 # Residential high density
 # ---------------------------------------------------------------------------
-func _build_apartment(root: Node3D, w: float, d: float, h: float, fmat: Material, style: int, rng: RandomNumberGenerator) -> void:
+func _build_apartment(root: Node3D, w: float, d: float, h: float, fmat: Material, style: int, rng: RandomNumberGenerator, id: int = -1) -> void:
+	if id >= 0 and h > 20.0:
+		var srng := RandomNumberGenerator.new()
+		srng.seed = hash(id * 31 + 5)
+		if Architecture.apartment(self, root, hash(id * 31 + 5) % Architecture.APT_SHAPES, w, d, h, fmat, mat_apt_accents[id % mat_apt_accents.size()], srng):
+			_build_plaza_props(root, w, d, rng)
+			return
 	var tw := w * 0.80
 	var td := minf(d * 0.70, w * 1.1)
 	var tz := d * 0.5 - td * 0.5 - 2.5
@@ -1801,6 +1813,8 @@ func _bake_facade(arr: Array, parts: Array, attr: Color) -> void:
 	cols.resize(total)
 	cols.fill(attr)
 	arr[Mesh.ARRAY_COLOR] = cols
+	if not parts.is_empty() and (parts[0] as Array).size() > 2:
+		return   # shapes from Architecture bring their own wall coordinates
 	var uv := PackedVector2Array()
 	var uv2 := PackedVector2Array()
 	var nb := _box_uv.size()
@@ -1949,7 +1963,7 @@ func _collect(node: Node, xf: Transform3D, groups: Dictionary, order: Array, to_
 			if far_on and (chunk_size <= 0.0 or not (cmesh is ArrayMesh)):
 				_far_tmp.append([cmesh, mat, cxf])
 			if mat is ShaderMaterial:
-				g["parts"].append([mi.mesh == _unit_box, cxf])
+				g["parts"].append([false, cxf, true] if mi.mesh.has_meta("facade") else [mi.mesh == _unit_box, cxf])
 			g["nodes"].append(mi)
 			g["count"] += 1
 		_collect(c, cxf, groups, order, to_free, chunk_size)
@@ -2044,7 +2058,8 @@ func _init_materials() -> void:
 	mat_sidewalk = std_mat(Color(0.66, 0.67, 0.68), 0.86, 0.0)
 	mat_sidewalk.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mat_bridge_steel = std_mat(Color(0.86, 0.89, 0.93), 0.34, 0.40)
-	mat_concrete = std_mat(Color(0.60, 0.60, 0.585), 0.9, 0.0)
+	mat_concrete = std_mat(Color(0.545, 0.54, 0.52), 0.9, 0.0)
+	mat_panel = std_mat(Color(0.80, 0.80, 0.78), 0.7, 0.0)
 	mat_granite_dark = std_mat(Color(0.22, 0.24, 0.27), 0.58, 0.10)
 	mat_aluminum = std_mat(Color(0.76, 0.79, 0.83), 0.34, 0.55)
 	mat_roof_dark = std_mat(Color(0.22, 0.23, 0.26), 0.78, 0.05)
@@ -2067,7 +2082,7 @@ func _init_materials() -> void:
 	mat_sound_wall.cull_mode = BaseMaterial3D.CULL_DISABLED
 	# Green waterproof roof paint seen on most Korean flat roofs (옥상 방수 페인트)
 	mat_roof_green = std_mat(Color(0.25, 0.44, 0.32), 0.8, 0.0)
-	for c in [Color(0.10, 0.36, 0.62), Color(0.62, 0.16, 0.18), Color(0.16, 0.48, 0.34), Color(0.78, 0.52, 0.16), Color(0.36, 0.30, 0.56)]:
+	for c in [Color(0.20, 0.38, 0.55), Color(0.56, 0.27, 0.24), Color(0.27, 0.45, 0.38), Color(0.68, 0.53, 0.32), Color(0.38, 0.36, 0.50)]:
 		mat_apt_accents.append(std_mat(c, 0.5, 0.05))
 	for c in [Color(0.92, 0.26, 0.20), Color(0.98, 0.78, 0.16), Color(0.18, 0.52, 0.90), Color(0.30, 0.74, 0.32)]:
 		mat_play.append(std_mat(c, 0.55, 0.0))
@@ -2125,6 +2140,8 @@ func _init_materials() -> void:
 	mat_signal_amber = _emissive(Color(0.95, 0.68, 0.10), 1.1)
 	mat_signal_red = _emissive(Color(0.94, 0.16, 0.16), 1.6)
 	mat_lamp_glow = _emissive(Color(1.0, 0.88, 0.62), 0.6)
+	mat_sky_lobby = _emissive(Color(1.0, 0.86, 0.62), 0.25)
+	mat_sky_lobby.albedo_color = Color(0.30, 0.42, 0.52)
 	mat_beacon_red = _emissive(Color(1.0, 0.12, 0.10), 3.2)
 
 	if RenderingServer.get_rendering_device() != null:
@@ -2313,8 +2330,19 @@ func spawn_beam(parent: Node3D, a: Vector3, b: Vector3, thickness: float, mat: M
 	var basis := Basis.looking_at(-dirn, up)
 	mi.transform = Transform3D(basis * Basis.from_scale(Vector3(thickness, thickness, length)), (a + b) * 0.5)
 
-func _build_skyscraper_detail(root: Node3D, w: float, d: float, h: float, fmat: Material, btype: String, lvl: int, style: int) -> void:
+func _build_skyscraper_detail(root: Node3D, w: float, d: float, h: float, fmat: Material, btype: String, lvl: int, style: int, id: int = -1) -> void:
 	var variant: int = 0 if btype == "landmark" else (style % 4)
+	if id >= 0 and btype != "landmark":
+		# the plot decides the shape, so a building keeps it as it grows
+		var pick := hash(id * 31 + 5)
+		var srng := RandomNumberGenerator.new()
+		srng.seed = pick
+		if h >= 32.0:
+			variant = pick % Architecture.TOWER_SHAPES
+			if Architecture.tower(self, root, variant, w, d, h, fmat, srng):
+				return
+		elif Architecture.block(self, root, pick % 5, w, d, h, fmat, srng):
+			return
 	var pod_h: float = minf(9.0, h * 0.22) if h >= 32.0 else minf(4.6, h * 0.28)
 
 	# 1. Ground-floor dark granite podium + glass lobby entrance vestibule & cantilevered canopy

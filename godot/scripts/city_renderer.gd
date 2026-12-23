@@ -18,6 +18,7 @@ var _train_paths: Array = []      # [{pts: PackedVector3Array, cum: PackedFloat3
 var _overlay_line_mats: Dictionary = {}
 var _sim_ref: CitySimulation
 var far := FarView.new()          # merged stand-ins for the distant city (phones, large maps)
+var greens := CityGreens.new()    # courtyard trees, hedges and parked cars between the buildings
 
 const VEH_KINDS := ["sedan", "suv", "truck", "bus", "fire", "ambulance", "police", "garbage"]
 const SVC_PAINT := {"fire": Color(0.80, 0.08, 0.06), "ambulance": Color(0.95, 0.95, 0.93), "police": Color(0.93, 0.94, 0.96), "garbage": Color(0.20, 0.55, 0.30)}
@@ -221,6 +222,8 @@ func _ready() -> void:
 	_tiles_tex = ImageTexture.create_from_image(_tiles_img)
 
 	_init_vehicle_multimeshes()
+	greens.name = "CityGreens"
+	add_child(greens)
 	set_street_light_budget(street_lights_max)
 
 func _make_ring(mat: ShaderMaterial) -> MeshInstance3D:
@@ -240,6 +243,8 @@ func _process(delta: float) -> void:
 	flush_build_queue(false)
 	flush_shadow_proxies(false)
 	update_far(delta)
+	if not _stream_hold:
+		greens.update(stream_focus)
 	_iv_step(2500)
 	flush_usec = Time.get_ticks_usec() - ft
 	_update_street_lights(delta)
@@ -491,6 +496,8 @@ func rebuild_world(sim: CitySimulation) -> void:
 		add_building(b)
 	_flush_schunks()
 	update_far(0.0, true)
+	greens.setup(sim, B, _veh_mat)
+	greens.reset()
 	var t3 := Time.get_ticks_msec()
 	_zones_version = -1
 	refresh_zones(sim)
@@ -654,6 +661,9 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 		add_building(list[i])
 	_flush_schunks()
 	update_far(0.0, true)
+	greens.setup(sim, B, _veh_mat)
+	greens.reset()
+	greens.flush(stream_focus, 24)
 	progress.call(0.96, "용도지역·교통 정리 중…")
 	await get_tree().process_frame
 	if gen != _world_gen: return
@@ -772,6 +782,7 @@ func _flush_roads() -> void:
 	if not _roads_dirty or _roads_sim == null:
 		return
 	_roads_dirty = false
+	greens.roads_changed()
 	for k in _roads_diff(_roads_sim.roads).keys():
 		_area_queue[k] = true
 
@@ -1681,6 +1692,7 @@ func add_building(b: Dictionary) -> void:
 		_bnodes.erase(b["id"])   # stays up until the chunk it moves into is ready
 	var far_boxes = far.parts.get(b["id"]) if simple else null
 	remove_building(b["id"])
+	greens.add_building(b)
 	t = _pa("remove", t)
 	if simple:
 		var cs := _chunk_size()
@@ -1739,6 +1751,7 @@ func update_building(b: Dictionary) -> void:
 
 func remove_building(bid: int) -> void:
 	_build_queue.erase(bid)
+	greens.remove_building(bid)
 	_bsig.erase(bid)
 	far.drop_building(bid)
 	if _schunk_of.has(bid):
@@ -2887,8 +2900,8 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 	# Trees: groves of conifers, broadleaf oaks and columnar poplars
 	var placed := 0
 	var attempts := 0
-	var v_max := int(38000.0 * fs)
-	var a_max := int(110000.0 * maxf(fs, 0.12))
+	var v_max := int(44000.0 * fs)
+	var a_max := int(60000.0 * maxf(fs, 0.12))
 	while placed < v_max and attempts < a_max:
 		attempts += 1
 		var x := rng.randf_range(120.0, TerrainField.WORLD_SIZE - 120.0)
@@ -2907,17 +2920,32 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 		var p := Vector3(x, y, z)
 		if not _forest_spot_ok(sim, bbk, p, 2.0):
 			continue
-		var sc := rng.randf_range(0.85, 1.75)
-		var b_xf := Basis(Vector3.UP, rng.randf_range(0.0, TAU)) * Basis(Vector3.RIGHT, rng.randf_range(-0.04, 0.04))
-		var xf := Transform3D(b_xf.scaled(Vector3(sc, sc * rng.randf_range(0.9, 1.18), sc)), Vector3(x, y - 0.35, z))
-		var r := rng.randf()
-		if y > 90.0 or r < 0.5:
-			add.call("pine", xf, PINE_PALETTE[rng.randi() % PINE_PALETTE.size()])
-		elif r < 0.84:
-			add.call("oak", xf, OAK_PALETTE[rng.randi() % OAK_PALETTE.size()])
-		else:
-			add.call("poplar", xf, POPLAR_PALETTE[rng.randi() % POPLAR_PALETTE.size()])
-		placed += 1
+		# Mostly small woods with a few lone trees between them: scattered evenly they read as dots, not as country
+		var wood := 1
+		var kind := rng.randf()
+		if rng.randf() < 0.80:
+			wood = rng.randi_range(6, 26) if not lite_forest else rng.randi_range(4, 12)
+		var spread := sqrt(float(wood)) * 5.6
+		for t in range(wood):
+			var tp := p
+			if t > 0:
+				var ta := rng.randf() * TAU
+				var tr := sqrt(rng.randf()) * spread
+				tp = Vector3(x + cos(ta) * tr * 1.25, 0.0, z + sin(ta) * tr)
+				tp.y = TerrainField.sample_height(tp.x, tp.z)
+				if tp.y < TerrainField.WATER_LEVEL + 1.4 or farm.has(Vector2i(int(tp.x / 32.0), int(tp.z / 32.0))) or not _forest_spot_ok(sim, bbk, tp, 2.0):
+					continue
+			var sc := rng.randf_range(0.85, 1.75)
+			var b_xf := Basis(Vector3.UP, rng.randf_range(0.0, TAU)) * Basis(Vector3.RIGHT, rng.randf_range(-0.04, 0.04))
+			var xf := Transform3D(b_xf.scaled(Vector3(sc, sc * rng.randf_range(0.9, 1.18), sc)), tp - Vector3(0, 0.35, 0))
+			var r := kind * 0.75 + rng.randf() * 0.25
+			if y > 90.0 or r < 0.5:
+				add.call("pine", xf, PINE_PALETTE[rng.randi() % PINE_PALETTE.size()])
+			elif r < 0.84:
+				add.call("oak", xf, OAK_PALETTE[rng.randi() % OAK_PALETTE.size()])
+			else:
+				add.call("poplar", xf, POPLAR_PALETTE[rng.randi() % POPLAR_PALETTE.size()])
+			placed += 1
 		# understory shrubs around grove trees
 		if not lite_forest and rng.randf() < 0.55:
 			for _k in range(rng.randi_range(1, 3)):

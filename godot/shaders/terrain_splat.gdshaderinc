@@ -1,8 +1,8 @@
 uniform float water_level = 16.0;
-uniform vec3 meadow_col_a : source_color = vec3(0.25, 0.36, 0.13);
-uniform vec3 meadow_col_b : source_color = vec3(0.15, 0.27, 0.09);
-uniform vec3 dry_col : source_color = vec3(0.38, 0.38, 0.20);
-uniform vec3 highland_col : source_color = vec3(0.34, 0.38, 0.22);
+uniform vec3 meadow_col_a : source_color = vec3(0.232, 0.335, 0.125);
+uniform vec3 meadow_col_b : source_color = vec3(0.160, 0.270, 0.085);
+uniform vec3 dry_col : source_color = vec3(0.52, 0.50, 0.29);
+uniform vec3 highland_col : source_color = vec3(0.38, 0.42, 0.25);
 uniform vec3 cliff_col_a : source_color = vec3(0.46, 0.44, 0.41);
 uniform vec3 cliff_col_b : source_color = vec3(0.26, 0.26, 0.27);
 uniform vec3 sand_col : source_color = vec3(0.74, 0.66, 0.50);
@@ -22,6 +22,10 @@ uniform int grid_n = 1025;
 uniform float map_mode = 0.0;
 uniform sampler2D tiles_tex : filter_nearest, repeat_disable;
 uniform float tile_size = 1024.0;
+
+// The built-up area seen from above (city_ground.gd): r hard standing, g gardens and courtyards, b street light
+uniform sampler2D city_tex : filter_linear, repeat_disable, hint_default_black;
+uniform vec4 city_rect = vec4(0.0);   // corner x, corner z, metres across, 1 = in use
 
 // Info-view heat map overlay (covers the whole 4096m world)
 uniform sampler2D overlay_tex : source_color, filter_linear, repeat_disable;
@@ -53,6 +57,28 @@ float grid_h(ivec2 g) {
 	return texelFetch(height_tex, clamp(g, ivec2(0), ivec2(grid_n - 1)), 0).r;
 }
 
+#ifndef LITE_GFX
+// The height grid rounded off (quadratic B-spline), with its slope: the bank line follows a curve instead of the
+// 16 m triangles, and height / slope gives the distance to the water
+vec3 smooth_h(vec2 xz) {
+	vec2 g = xz / grid_step;
+	ivec2 c = ivec2(floor(g + 0.5));
+	vec2 f = g - vec2(c);
+	vec3 wx = vec3(0.5 * (0.5 - f.x) * (0.5 - f.x), 0.75 - f.x * f.x, 0.5 * (0.5 + f.x) * (0.5 + f.x));
+	vec3 wy = vec3(0.5 * (0.5 - f.y) * (0.5 - f.y), 0.75 - f.y * f.y, 0.5 * (0.5 + f.y) * (0.5 + f.y));
+	vec3 dx = vec3(f.x - 0.5, -2.0 * f.x, f.x + 0.5) / grid_step;
+	vec3 dy = vec3(f.y - 0.5, -2.0 * f.y, f.y + 0.5) / grid_step;
+	vec3 s = vec3(0.0);
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) {
+			float v = grid_h(c + ivec2(x, y));
+			s += v * vec3(wx[x + 1] * wy[y + 1], dx[x + 1] * wy[y + 1], wx[x + 1] * dy[y + 1]);
+		}
+	}
+	return s;
+}
+#endif
+
 void vertex() {
 	if (use_heightmap) {
 		vec3 wp0 = (MODEL_MATRIX * vec4(VERTEX.x, 0.0, VERTEX.z, 1.0)).xyz;
@@ -63,6 +89,10 @@ void vertex() {
 		float hd = grid_h(gi - ivec2(0, 1));
 		float hu = grid_h(gi + ivec2(0, 1));
 		float skirt = VERTEX.y < -0.5 ? 30.0 : 0.0;
+#ifndef LITE_GFX
+		// sink the bank a little so that no corner of the mesh sticks out of the water inside the rounded shore line
+		if (abs(hc - water_level) < 6.0) hc -= 1.5 * (1.0 - smoothstep(water_level - 0.6, water_level + 2.0, smooth_h(wp0.xz).x));
+#endif
 		VERTEX.y = hc - skirt - MODEL_MATRIX[3].y;
 		NORMAL = normalize(vec3(hl - hr, 2.0 * grid_step, hd - hu));
 	}
@@ -95,8 +125,8 @@ void fragment() {
 		float blades = (c_noise(xz * vec2(2.1, 1.7)) - 0.5) * 0.14 * smoothstep(160.0, 30.0, cam_d);
 		// scrub and tall-grass clumps, denser along gullies: breaks the lawn look of open country
 		float scrub = smoothstep(0.56, 0.74, c_noise(xz * 0.052 + 3.0) * 0.6 + c_noise(xz * 0.19) * 0.4);
-		grass = mix(grass, vec3(0.055, 0.095, 0.028) * (0.8 + 0.6 * micro2), scrub * 0.55 * smoothstep(17.5, 20.0, h));
-		grass *= 0.84 + 0.26 * mid + 0.12 * (micro - 0.5) - clover + (0.08 * (micro2 - 0.5) + blades) * near_f;
+		grass = mix(grass, grass * vec3(0.66, 0.77, 0.58) * (0.85 + 0.4 * micro2), scrub * 0.45 * smoothstep(17.5, 20.0, h));
+		grass *= 0.86 + 0.24 * mid + 0.12 * (micro - 0.5) - clover + (0.10 * (micro2 - 0.5) + blades) * near_f;
 	} else {
 		grass *= 0.88 + 0.22 * mid;
 	}
@@ -104,7 +134,9 @@ void fragment() {
 	grass = mix(grass, grass * vec3(1.45, 1.05, 0.55) + vec3(0.05, 0.02, 0.0), season.y * 0.55);
 	grass = mix(grass, vec3(0.50, 0.45, 0.33) * (0.85 + 0.3 * mid), season.w * 0.7);
 
-	grass *= low_gfx > 0.5 ? vec3(1.12, 1.02, 1.05) : vec3(0.80, 0.86, 0.80);
+	// Broad drifts of warmer and cooler green keep the open country from reading as one flat colour
+	float drift = c_noise(xz * 0.0013 + 5.0);
+	grass *= mix(vec3(0.90, 0.99, 0.94), vec3(1.10, 1.03, 0.86), drift);
 
 	// Countryside farmland patchwork far from downtown
 	float dc = length(xz - city_center);
@@ -136,6 +168,38 @@ void fragment() {
 	float high_t = smoothstep(60.0, 180.0, h);
 	vec3 col = mix(grass, highland_col * (0.86 + 0.24 * mid), high_t * 0.75);
 
+	// The ground between the buildings: kept lawns behind the houses, paving and asphalt around shops and works,
+	// a trodden edge where the town meets the meadow
+	vec4 cg = vec4(0.0);
+	float built = 0.0;
+	if (city_rect.w > 0.5) {
+		vec2 cuv = (xz - city_rect.xy) / city_rect.z;
+		float inside = smoothstep(0.0, 0.03, min(min(cuv.x, 1.0 - cuv.x), min(cuv.y, 1.0 - cuv.y)));
+		cg = texture(city_tex, cuv) * inside;
+		built = clamp(max(cg.r, cg.g), 0.0, 1.0);
+		float fray = (c_noise(xz * 0.13) - 0.5) * 0.30 + (micro - 0.5) * 0.12;   // the grass grows over the edge
+		float worn = smoothstep(0.06, 0.22, built + fray * 0.5) * (1.0 - smoothstep(0.30, 0.55, built));
+		col = mix(col, vec3(0.200, 0.165, 0.105) * (0.8 + 0.4 * mid), worn * 0.42);
+		vec3 lawn = mix(vec3(0.098, 0.158, 0.036), vec3(0.140, 0.200, 0.052), mid);
+		lawn = mix(lawn, lawn * vec3(1.45, 1.05, 0.55), season.y * 0.4);
+		lawn = mix(lawn, vec3(0.24, 0.20, 0.11), season.w * 0.65);
+		col = mix(col, lawn, smoothstep(0.26, 0.54, cg.g + fray) * 0.9);
+		float yd = cg.r - cg.g * 0.42;
+		float hard = smoothstep(0.34, 0.40, yd);
+		if (hard > 0.001) {
+			float yard = c_noise(xz * 0.023 + 9.0);
+			vec3 pave = mix(vec3(0.270, 0.262, 0.245), vec3(0.120, 0.122, 0.127), smoothstep(0.46, 0.56, yard));
+			if (low_gfx < 0.5) {
+				float near_p = smoothstep(260.0, 60.0, cam_d);
+				vec2 sl = abs(fract(xz / 3.0) - 0.5);
+				pave *= 1.0 - 0.16 * near_p * smoothstep(0.47, 0.495, max(sl.x, sl.y));      // slab joints
+				pave *= 0.86 + 0.28 * c_noise(xz * 0.35) * near_p + 0.14 * (1.0 - near_p);     // stains
+			}
+			pave *= 0.88 + 0.24 * mid;
+			col = mix(col, mix(vec3(0.36, 0.35, 0.33), pave, smoothstep(0.43, 0.47, yd)), hard);   // a kerb round the yard
+		}
+	}
+
 	// Stratified rock on steep slopes and peaks
 	float strata = sin(h * 0.65 + macro * 6.0) * 0.5 + 0.5;
 	vec3 rock = mix(cliff_col_b, cliff_col_a, low_gfx > 0.5 ? 0.25 + strata * 0.2 + mid * 0.35 : strata * 0.6 + mid * 0.4) * (0.9 + 0.2 * micro);
@@ -156,7 +220,7 @@ void fragment() {
 	forest *= smoothstep(1800.0, 4200.0, cam_d) * smoothstep(1400.0, 2400.0, dc);
 	// real maps: wooded slopes from the foothills up (Korean hills are almost entirely forest)
 	float mount = smoothstep(52.0, 75.0, h) * smoothstep(0.5, 0.8, up) * (1.0 - snow_mask);
-	forest = mix(forest, max(forest, mount * mix(0.82, 1.0, smoothstep(300.0, 1500.0, cam_d))), real_map);
+	forest = mix(forest, max(forest, mount * mix(0.82, 1.0, smoothstep(300.0, 1500.0, cam_d))), real_map) * (1.0 - built);
 	vec3 fcol_s = forest_col;
 	fcol_s = mix(fcol_s, vec3(0.42, 0.20, 0.07) + vec3(0.12, 0.08, 0.0) * mid, season.y * 0.75);
 	fcol_s = mix(fcol_s, mix(vec3(0.20, 0.18, 0.15), snow_col * 0.85, season.z * 0.6), season.w * 0.6);
@@ -167,11 +231,21 @@ void fragment() {
 	float flat_m = (1.0 - real_map) * smoothstep(5600.0, 6300.0, u) * smoothstep(19.0, 17.0, h) * smoothstep(water_level - 1.0, water_level + 0.2, h);
 	col = mix(col, mudflat_col * (0.85 + 0.25 * mid) * (0.9 + 0.2 * sin(xz.x * 0.05 + xz.y * 0.03 + mid * 6.0)), flat_m);
 
-	// Beaches & damp shoreline
-	float sand_mask = 1.0 - smoothstep(water_level - 0.5, water_level + 3.2 + micro * 1.2, h);
-	col = mix(col, sand_col * (0.90 + 0.18 * micro), sand_mask * 0.94);
-	float wet_mask = 1.0 - smoothstep(water_level - 0.4, water_level + 1.0, h);
-	col *= mix(1.0, 0.62, wet_mask);
+	// Beaches & damp shoreline: a strip of even width along the water, however flat or steep the bank
+	float bank = (h - water_level) * 5.0;      // metres to the water's edge
+#ifndef LITE_GFX
+	if (use_heightmap && abs(h - water_level) < 14.0) {
+		vec3 sh = smooth_h(xz);
+		bank = mix((sh.x - water_level) / max(length(sh.yz), 0.025), 200.0, smoothstep(9.0, 14.0, abs(h - water_level)));
+	}
+#endif
+	float reed = (mid - 0.5) * 7.0 + (micro - 0.5) * 3.0;
+	float sand_mask = 1.0 - smoothstep(3.5, 7.0, bank + reed);
+	col = mix(col, sand_col * (0.62 + 0.18 * micro + 0.10 * mid), sand_mask * 0.92);
+	// reeds and rough grass between the sand and the meadow
+	col = mix(col, vec3(0.17, 0.20, 0.07) * (0.7 + 0.6 * micro), smoothstep(4.0, 8.0, bank + reed) * smoothstep(22.0, 11.0, bank + reed * 1.6) * 0.5 * (1.0 - built) * (1.0 - snow_mask));
+	float wet_mask = 1.0 - smoothstep(0.5, 3.2, bank + (micro - 0.5) * 1.2);
+	col *= mix(1.0, 0.60, wet_mask);
 
 	vec3 wn = v_world_norm;
 	if (low_gfx < 0.5) {
@@ -179,7 +253,7 @@ void fragment() {
 		float near_n = smoothstep(700.0, 40.0, cam_d);
 		vec3 gn = texture(grass_normal, xz * 0.21).rgb * 2.0 - 1.0;
 		vec3 gn2 = texture(grass_normal, xz * 0.047 + 0.37).rgb * 2.0 - 1.0;
-		vec2 gslope = (gn.xy * 0.55 + gn2.xy * 0.45) * mix(0.25, 0.9, near_n);
+		vec2 gslope = (gn.xy * 0.55 + gn2.xy * 0.45) * mix(0.25, 0.9, near_n) * (1.0 - 0.8 * sand_mask);
 		vec3 an = abs(v_world_norm);
 		vec3 bw = an / (an.x + an.y + an.z);
 		vec3 rx = texture(rock_normal, v_world_pos.zy * 0.06).rgb * 2.0 - 1.0;
@@ -187,7 +261,7 @@ void fragment() {
 		vec3 rz = texture(rock_normal, v_world_pos.xy * 0.06).rgb * 2.0 - 1.0;
 		vec3 rock_n = normalize(v_world_norm
 			+ vec3(0.0, rx.y, rx.x) * bw.x * 1.4 + vec3(ry.x, 0.0, ry.y) * bw.y * 1.4 + vec3(rz.x, rz.y, 0.0) * bw.z * 1.4);
-		vec3 grass_n = normalize(v_world_norm + vec3(gslope.x, 0.0, gslope.y));
+		vec3 grass_n = normalize(mix(v_world_norm, vec3(0.0, 1.0, 0.0), sand_mask * 0.5) + vec3(gslope.x, 0.0, gslope.y));
 		wn = normalize(mix(grass_n, rock_n, rock_mask));
 		// Albedo micro-variation from the engine detail texture (breaks up tiling noise)
 		float gd = texture(ground_detail, xz * 0.013).r;
@@ -233,8 +307,10 @@ void fragment() {
 
 	col *= 1.0 - 0.25 * city_wet * (1.0 - overlay_strength);
 	ALBEDO = col;
-	ROUGHNESS = mix(0.90 - 0.10 * rock_mask, 0.28, wet_mask);
+	ROUGHNESS = mix(0.90 - 0.10 * rock_mask, 0.42, wet_mask);
 	METALLIC = 0.0;
-	SPECULAR = mix(0.30, 0.6, wet_mask);
+	// Street light spilling over the ground at night
+	EMISSION = col * vec3(1.0, 0.70, 0.40) * cg.b * city_night * 0.55 * (1.0 - overlay_strength) * (1.0 - map_mode);
+	SPECULAR = mix(0.30, 0.5, wet_mask);
 	NORMAL = normalize((VIEW_MATRIX * vec4(wn, 0.0)).xyz);
 }

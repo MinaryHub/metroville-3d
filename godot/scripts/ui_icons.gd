@@ -315,6 +315,49 @@ static func draw_icon(ci: CanvasItem, key: String, c: Vector2, r: float, col: Co
 		"undo":
 			ci.draw_arc(c + Vector2(0.08, 0.1) * r, r * 0.62, -PI * 0.5, PI * 0.75, 20, col, lw * 1.4)
 			ci.draw_colored_polygon(_p(c, r, [[-0.95, -0.52], [-0.2, -0.95], [-0.2, -0.1]]), col)
+		"redo":
+			ci.draw_arc(c + Vector2(-0.08, 0.1) * r, r * 0.62, PI * 0.25, PI * 1.5, 20, col, lw * 1.4)
+			ci.draw_colored_polygon(_p(c, r, [[0.95, -0.52], [0.2, -0.95], [0.2, -0.1]]), col)
+		"search":
+			ci.draw_arc(c + Vector2(-0.18, -0.18) * r, r * 0.52, 0, TAU, 28, col, lw * 1.3)
+			ci.draw_line(c + Vector2(0.2, 0.2) * r, c + Vector2(0.82, 0.82) * r, col, lw * 2.0)
+		"camera":
+			ci.draw_colored_polygon(_p(c, r, [[-0.9, -0.42], [-0.42, -0.42], [-0.26, -0.72], [0.26, -0.72], [0.42, -0.42], [0.9, -0.42], [0.9, 0.68], [-0.9, 0.68]]), col)
+			ci.draw_circle(c + Vector2(0, 0.12) * r, r * 0.37, Color(0.05, 0.08, 0.12))
+			ci.draw_circle(c + Vector2(0, 0.12) * r, r * 0.22, col)
+		"trophy":
+			ci.draw_colored_polygon(_p(c, r, [[-0.55, -0.85], [0.55, -0.85], [0.45, -0.1], [0.14, 0.2], [-0.14, 0.2], [-0.45, -0.1]]), col)
+			ci.draw_arc(c + Vector2(-0.52, -0.52) * r, r * 0.3, PI * 0.5, PI * 1.5, 12, col, lw)
+			ci.draw_arc(c + Vector2(0.52, -0.52) * r, r * 0.3, -PI * 0.5, PI * 0.5, 12, col, lw)
+			ci.draw_rect(Rect2(c + Vector2(-0.1, 0.15) * r, Vector2(0.2, 0.42) * r), col)
+			ci.draw_rect(Rect2(c + Vector2(-0.45, 0.55) * r, Vector2(0.9, 0.28) * r), col)
+		"star":
+			var sp := PackedVector2Array()
+			for k in range(10):
+				var sa := -PI * 0.5 + TAU * float(k) / 10.0
+				sp.append(c + Vector2(cos(sa), sin(sa)) * r * (0.95 if k % 2 == 0 else 0.42))
+			ci.draw_colored_polygon(sp, col)
+		"growth":
+			ci.draw_line(c + Vector2(0, 0.9) * r, c + Vector2(0, -0.2) * r, col, lw * 1.2)
+			ci.draw_line(c + Vector2(0, 0.35) * r, c + Vector2(-0.6, -0.1) * r, col, lw)
+			ci.draw_line(c + Vector2(0, 0.35) * r, c + Vector2(0.6, -0.1) * r, col, lw)
+			ci.draw_circle(c + Vector2(0, -0.52) * r, r * 0.32, col)
+			ci.draw_circle(c + Vector2(-0.66, -0.25) * r, r * 0.25, col)
+			ci.draw_circle(c + Vector2(0.66, -0.25) * r, r * 0.25, col)
+		"crane":
+			ci.draw_line(c + Vector2(-0.35, 0.9) * r, c + Vector2(-0.35, -0.9) * r, col, lw * 1.4)
+			ci.draw_line(c + Vector2(-0.85, -0.55) * r, c + Vector2(0.9, -0.55) * r, col, lw * 1.2)
+			ci.draw_line(c + Vector2(-0.35, -0.9) * r, c + Vector2(0.9, -0.55) * r, col, lw * 0.7)
+			ci.draw_line(c + Vector2(0.62, -0.55) * r, c + Vector2(0.62, 0.15) * r, col, lw * 0.7)
+			ci.draw_rect(Rect2(c + Vector2(0.4, 0.15) * r, Vector2(0.44, 0.36) * r), col)
+			ci.draw_rect(Rect2(c + Vector2(-0.7, 0.74) * r, Vector2(0.7, 0.2) * r), col)
+		"lock":
+			ci.draw_arc(c + Vector2(0, -0.2) * r, r * 0.38, PI, TAU, 16, col, lw * 1.3)
+			ci.draw_rect(Rect2(c + Vector2(-0.58, -0.18) * r, Vector2(1.16, 0.96) * r), col)
+		"bulb":
+			ci.draw_circle(c + Vector2(0, -0.25) * r, r * 0.55, col)
+			ci.draw_rect(Rect2(c + Vector2(-0.24, 0.22) * r, Vector2(0.48, 0.3) * r), col)
+			ci.draw_rect(Rect2(c + Vector2(-0.2, 0.62) * r, Vector2(0.4, 0.16) * r), dim)
 		"budget":
 			for i in range(3):
 				var x := -0.6 + float(i) * 0.6

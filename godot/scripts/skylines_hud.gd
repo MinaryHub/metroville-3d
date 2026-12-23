@@ -37,6 +37,10 @@ signal touch_pan_toggled(pan_mode: bool)
 signal touch_elev_cycled
 signal touch_sample_h_requested
 signal undo_requested
+signal redo_requested
+signal controls_changed(key: String, v: Variant)
+signal keys_requested
+signal find_requested
 signal ui_clicked
 signal inspector_closed
 signal building_routes_toggled(bid: int, show: bool)
@@ -74,6 +78,7 @@ var audio: GameAudio
 var _audio_sliders := {}
 var _audio_mute: CheckButton
 var _btn_undo: Button
+var _btn_redo: Button
 var _econ_budget_box: VBoxContainer
 var _budget_rows := {}
 var _budget_total: Label
@@ -601,6 +606,10 @@ func open_panel_by_key(key: String) -> void:
 
 func reset_tools() -> void:
 	_select_category("")
+
+# The building shown in the inspector (-1: none)
+func inspected_building() -> int:
+	return _inspected_id if inspector_open() and _insp_mode == "building" else -1
 
 func inspector_open() -> bool:
 	return _insp != null and _insp.visible
@@ -1271,9 +1280,13 @@ func _build_top_left() -> void:
 	_btn_map = _top_btn(hb, "map", "지도 · 토지", "지도 · 토지 매입 (M)", false, func(): map_mode_toggled.emit())
 	_top_btn(hb, "chat", "AI 비서", "AI 도시계획 비서 · EXAONE·Claude·GPT·Gemini (T)", false, func(): ai_chat_toggled.emit(), Color(0.32, 0.20, 0.55))
 	_top_btn(hb, "level", "시뮬레이터", "도시 시뮬레이터 · What-If · 교통OD · 등시선 · 스트레스 테스트 (F6)", false, func(): _toggle_panel(_sim_panel), Color(0.08, 0.46, 0.56))
+	_top_btn(hb, "search", "찾기", "무엇이든 찾기: 건설 도구·건물·역·지구 (Ctrl+F)", true, func(): find_requested.emit(), Color(0.10, 0.44, 0.40))
 	_btn_undo = _top_btn(hb, "undo", "실행 취소", "실행 취소 (Ctrl+Z)", true, func(): undo_requested.emit(), Color(0.30, 0.34, 0.40))
 	_btn_undo.focus_mode = Control.FOCUS_NONE
+	_btn_redo = _top_btn(hb, "redo", "다시 실행", "다시 실행 (Ctrl+Y)", false, func(): redo_requested.emit(), Color(0.30, 0.34, 0.40))
+	_btn_redo.focus_mode = Control.FOCUS_NONE
 	set_undo_available(false)
+	set_redo_available(false)
 
 func set_undo_available(on: bool, label: String = "") -> void:
 	if _btn_undo == null:
@@ -1281,6 +1294,13 @@ func set_undo_available(on: bool, label: String = "") -> void:
 	_btn_undo.disabled = not on
 	_btn_undo.modulate = Color(1, 1, 1, 1.0 if on else 0.45)
 	_btn_undo.tooltip_text = ("실행 취소: %s (Ctrl+Z)" % label) if on and label != "" else "실행 취소 (Ctrl+Z)"
+
+func set_redo_available(on: bool, label: String = "") -> void:
+	if _btn_redo == null:
+		return
+	_btn_redo.disabled = not on
+	_btn_redo.modulate = Color(1, 1, 1, 1.0 if on else 0.45)
+	_btn_redo.tooltip_text = ("다시 실행: %s (Ctrl+Y)" % label) if on and label != "" else "다시 실행 (Ctrl+Y)"
 
 func _build_news() -> void:
 	var cc := CenterContainer.new()
@@ -2849,6 +2869,7 @@ func _build_menu_panel() -> void:
 		ub.pressed.connect(func(): ui_size_changed.emit(ui_lv))
 		uh.add_child(ub)
 		_ui_size_buttons.append(ub)
+	_build_control_settings(tab_set)
 	tab_set.add_child(_label("소리 (배경음악 · 효과음 · 도시 환경음)", 12, Color(0.70, 0.88, 1.0)))
 	for pair in [["master", "전체"], ["music", "배경음악"], ["sfx", "효과음"], ["ambience", "환경음"]]:
 		var ah := HBoxContainer.new()
@@ -2887,10 +2908,52 @@ func _build_menu_panel() -> void:
 	ver.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ver.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab_set.add_child(ver)
-	var help := _label("팁: 지도(M)에서 1km 토지를 매입해 도시를 넓힐 수 있습니다. 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.\n\n조작법\n· 좌클릭 드래그 / WASD: 이동\n· 우클릭·휠클릭 드래그 / Q·E: 회전\n· 휠 / Z·X: 확대·축소 (커서 방향)\n· Space 일시정지 · 1/2/3 속도 · Ctrl+Z 실행 취소\n· B 철거 · I 정보뷰 · R 회전 · V 광역/도심 뷰 · F1~F4 예산·등급·통계·노선\n· 차량·도로·시민 클릭: 경로 보기·추적 · Esc: 취소\n\n터치 (휴대폰·태블릿)\n· 한 손가락 드래그: 이동 (도구 선택 시 드래그 칠하기·사각형 지정)\n· 우측 [이동] 버튼: 도구 유지한 채 카메라 이동/작업 즉시 전환\n· 우측 ✓ / ↻ / 높이 버튼: 건물·도로 미리보기 확정·회전·고가/터널\n· 두 손가락 벌리기/모으기: 확대·축소 · 함께 끌기: 회전·기울기\n· 오른쪽 ✕ 버튼 / 뒤로 가기: 도구·창 닫기", 12, TEXT_DIM)
+	var help := _label("팁: 지도(M)에서 1km 토지를 매입해 도시를 넓힐 수 있습니다. 세율 12% 이상은 수요·행복도가 급감하고, 실업·화재·치안 부족은 인구 유출로 이어집니다.", 12, TEXT_DIM)
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	help.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab_set.add_child(help)
+
+var _ctl_speed: HSlider
+var _ctl_checks := {}
+
+func _build_control_settings(box: VBoxContainer) -> void:
+	box.add_child(_label("조작", 12, Color(0.70, 0.88, 1.0)))
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	box.add_child(h)
+	h.add_child(_label("이동 속도", 12, TEXT_DIM))
+	_ctl_speed = HSlider.new()
+	_ctl_speed.min_value = 0.4; _ctl_speed.max_value = 2.5; _ctl_speed.step = 0.1; _ctl_speed.value = 1.0
+	_ctl_speed.custom_minimum_size = Vector2(0, 24)
+	_ctl_speed.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ctl_speed.focus_mode = Control.FOCUS_NONE
+	_ctl_speed.value_changed.connect(func(v): if not _budget_sync: controls_changed.emit("speed", v))
+	h.add_child(_ctl_speed)
+	for c in ([["haptics", "누를 때 진동"]] if _touch_ui else [["edge", "화면 가장자리에서 이동"]]):
+		var cb := CheckButton.new()
+		cb.text = c[1]
+		cb.focus_mode = Control.FOCUS_NONE
+		cb.add_theme_font_size_override("font_size", 12)
+		var key: String = c[0]
+		cb.toggled.connect(func(on): if not _budget_sync: controls_changed.emit(key, on))
+		box.add_child(cb)
+		_ctl_checks[key] = cb
+	var bk := Button.new()
+	bk.text = "손동작 안내" if _touch_ui else "단축키 안내 (F10)"
+	bk.custom_minimum_size = Vector2(0, 32)
+	bk.focus_mode = Control.FOCUS_NONE
+	_style_btn(bk, Color(0.10, 0.30, 0.48))
+	bk.pressed.connect(func(): _menu_panel.visible = false; keys_requested.emit())
+	box.add_child(bk)
+
+func sync_controls(speed: float, edge: bool, haptics: bool) -> void:
+	_budget_sync = true
+	_ctl_speed.value = speed
+	if _ctl_checks.has("edge"):
+		_ctl_checks["edge"].button_pressed = edge
+	if _ctl_checks.has("haptics"):
+		_ctl_checks["haptics"].button_pressed = haptics
+	_budget_sync = false
 
 func select_menu_tab(idx: int) -> void:
 	_menu_tab_idx = clampi(idx, 0, maxi(0, _menu_tabs.size() - 1))

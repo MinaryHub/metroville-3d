@@ -6,14 +6,16 @@ extends RefCounted
 # before it runs. Undo removes what the action created and puts the recorded pieces back with their
 # original ids, then refunds (or takes back) the money the action moved. Work is proportional to the
 # area touched, never to the city size, so it stays instant on 30k-segment real-city maps.
+# 다시 실행 (Ctrl+Y): undoing records the same area as it was after the action, so redo is the same operation again.
 
-const MAX_STEPS := 20
+const MAX_STEPS := 40
 
 # Emitted when an action that changed the city is recorded (label, created road pieces, created buildings)
 signal committed(label: String, new_segs: int, new_blds: int)
 
 var sim: CitySimulation
 var steps: Array = []          # oldest first
+var redo_steps: Array = []     # undone actions, the next one to redo last
 var _cur: Dictionary = {}      # open transaction (empty = none)
 
 func _init(s: CitySimulation) -> void:
@@ -21,10 +23,17 @@ func _init(s: CitySimulation) -> void:
 
 func clear() -> void:
 	steps.clear()
+	redo_steps.clear()
 	_cur = {}
 
 func can_undo() -> bool:
 	return not steps.is_empty()
+
+func can_redo() -> bool:
+	return not redo_steps.is_empty()
+
+func redo_label() -> String:
+	return str(redo_steps[redo_steps.size() - 1]["label"]) if not redo_steps.is_empty() else ""
 
 func last_label() -> String:
 	return str(steps[steps.size() - 1]["label"]) if not steps.is_empty() else ""
@@ -111,6 +120,7 @@ func commit() -> void:
 	if not _changed(t):
 		return
 	steps.append(t)
+	redo_steps.clear()
 	while steps.size() > MAX_STEPS:
 		steps.pop_front()
 	committed.emit(str(t["label"]), (t["new_segs"] as Array).size(), (t["new_blds"] as Array).size())
@@ -151,6 +161,53 @@ func undo() -> String:
 	if steps.is_empty():
 		return ""
 	var t: Dictionary = steps.pop_back()
+	redo_steps.append(_mirror(t))
+	_apply(t)
+	return str(t["label"])
+
+# Runs the last undone action again ("" when there is none, "₩" when the city cannot pay for it)
+func redo() -> String:
+	if redo_steps.is_empty() or is_open():
+		return ""
+	var t: Dictionary = redo_steps[-1]
+	if -int(t["cost"]) > maxi(0, int(sim.state["treasury"])):
+		return "₩"
+	redo_steps.pop_back()
+	steps.append(_mirror(t))
+	_apply(t)
+	return str(t["label"])
+
+# The present state of everything `t` would change: applying the result brings it back
+func _mirror(t: Dictionary) -> Dictionary:
+	var net := sim.roads
+	var m := {"label": t["label"], "segs": {}, "nodes": {}, "blds": {}, "cells": {}, "cost": -int(t["cost"]),
+		"util": sim.util.to_dict() if t["util"] != null else null, "util_v": -1, "new_segs": [], "new_blds": []}
+	for nid in (t["nodes"] as Dictionary).keys():
+		if net.nodes.has(nid):
+			m["nodes"][nid] = RoadNetwork.node_record(net.nodes[nid])
+	for sid in (t["segs"] as Dictionary).keys() + (t["new_segs"] as Array):
+		if not net.segments.has(sid):
+			m["new_segs"].append(sid)
+			continue
+		var seg: Dictionary = net.segments[sid]
+		m["segs"][sid] = RoadNetwork.seg_record(seg)
+		for nid in [seg["start_id"], seg["end_id"]]:
+			if net.nodes.has(nid):
+				m["nodes"][nid] = RoadNetwork.node_record(net.nodes[nid])
+	for bid in (t["blds"] as Dictionary).keys() + (t["new_blds"] as Array):
+		if not sim._b_index.has(bid):
+			m["new_blds"].append(bid)
+			continue
+		var cp: Dictionary = (sim._b_index[bid] as Dictionary).duplicate(true)
+		cp.erase("cells")
+		m["blds"][bid] = cp
+	for k in (t["cells"] as Dictionary).keys():
+		var c := sim.zones.cell_at(t["cells"][k][0])
+		if not c.is_empty():
+			m["cells"][k] = [c["pos"], int(c["zone"])]
+	return m
+
+func _apply(t: Dictionary) -> void:
 	var net := sim.roads
 	# 1. buildings the action created
 	for bid in t["new_blds"]:
@@ -218,6 +275,7 @@ func undo() -> String:
 				sim._move_building_record(cur_b, rec_b["pos"], float(rec_b["yaw"]))
 			continue
 		var b: Dictionary = rec_b.duplicate(true)
+		_clear_site(b)
 		b["problems"] = [] as Array[String]
 		b["uv"] = -1
 		sim._next_b_id = maxi(sim._next_b_id, bid + 1)
@@ -245,4 +303,22 @@ func undo() -> String:
 	sim.zones_changed.emit()
 	if roads_changed:
 		sim.roads_changed.emit()
-	return str(t["label"])
+
+# Houses that grew on the site in the meantime make way for the building that comes back
+func _clear_site(b: Dictionary) -> void:
+	var r := Vector2(float(b["w"]), float(b["d"])).length() * 0.5
+	for o in sim.buildings_near(b["pos"], r + 60.0).duplicate():
+		if o["id"] != b["id"] and bool(o["zoned"]) and _touching(b, o):
+			sim._remove_building(int(o["id"]), true)
+
+static func _touching(a: Dictionary, b: Dictionary) -> bool:
+	var d := Vector2(b["pos"].x - a["pos"].x, b["pos"].z - a["pos"].z)
+	for y in [float(a["yaw"]), float(b["yaw"])]:
+		for ax in [Vector2(cos(y), -sin(y)), Vector2(sin(y), cos(y))]:
+			if absf(d.dot(ax)) >= _half(a, ax) + _half(b, ax) - 1.0:
+				return false
+	return true
+
+static func _half(b: Dictionary, ax: Vector2) -> float:
+	var y := float(b["yaw"])
+	return absf(Vector2(cos(y), -sin(y)).dot(ax)) * float(b["w"]) * 0.5 + absf(Vector2(sin(y), cos(y)).dot(ax)) * float(b["d"]) * 0.5

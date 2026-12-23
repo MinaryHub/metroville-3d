@@ -1654,6 +1654,13 @@ func buildings_near(pos: Vector3, r: float) -> Array:
 				out.append_array(_b_grid[k])
 	return out
 
+static func display_name(b: Dictionary) -> String:
+	var kind: String = BUILDING_SPECS[b["type"]]["name"]
+	return kind if str(b.get("name", "")) == "" else "%s (%s)" % [b["name"], kind]
+
+static func problem_name(p: String) -> String:
+	return {"power": "정전", "water": "단수", "goods": "상품 부족", "pollution": "산업 오염", "garbage": "쓰레기 쌓임"}.get(p, p)
+
 # Apartment complexes sit on a levelled pad (the ground is graded around it)
 func level_site(b: Dictionary) -> void:
 	if BUILDING_SPECS[b["type"]].get("complex", false):

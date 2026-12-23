@@ -39,6 +39,7 @@ void fragment() {
 	float abandoned = step(63.5, code);
 	code -= abandoned * 64.0;
 	float seed = code * 0.15625;
+	float lay = mod(code, 4.0);      // how this building's windows are set out
 	bool lite = low_gfx > 0.5;
 	vec3 fcol = facade_color * v_attr.rgb * 0.86;
 	vec3 emission = vec3(0.0);
@@ -93,11 +94,31 @@ void fragment() {
 		vec2 lo;
 		vec2 hi;
 		if (punched > 0.5) {
-			lo = vec2(0.20, 0.27);
-			hi = vec2(0.80, 0.85);
+			if (lay < 0.5) {            // single windows
+				lo = vec2(0.20, 0.27);
+				hi = vec2(0.80, 0.85);
+			} else if (lay < 1.5) {     // ribbon windows between light bands
+				lo = vec2(0.03, 0.38);
+				hi = vec2(0.97, 0.84);
+			} else if (lay < 2.5) {     // tall windows between piers
+				lo = vec2(0.28, 0.13);
+				hi = vec2(0.74, 0.90);
+			} else {                    // pairs
+				float odd = mod(cell.x, 2.0);
+				lo = vec2(mix(0.28, 0.05, odd), 0.26);
+				hi = vec2(mix(0.95, 0.72, odd), 0.86);
+			}
 		} else {
-			lo = vec2(mullion_width * 0.42, mullion_width * 0.9);
-			hi = vec2(1.0 - mullion_width * 0.42, 1.0 - mullion_width * 0.35);
+			if (lay < 1.5) {            // full grid
+				lo = vec2(mullion_width * 0.42, mullion_width * 0.9);
+				hi = vec2(1.0 - mullion_width * 0.42, 1.0 - mullion_width * 0.35);
+			} else if (lay < 2.5) {     // glass bands and pale spandrels
+				lo = vec2(0.03, 0.32);
+				hi = vec2(0.97, 0.95);
+			} else {                    // upright fins
+				lo = vec2(0.17, 0.05);
+				hi = vec2(0.83, 0.97);
+			}
 		}
 		vec2 op = vec2(c_step(lo.x, f.x, fw.x) * (1.0 - c_step(hi.x, f.x, fw.x)), c_step(lo.y, f.y, fw.y) * (1.0 - c_step(hi.y, f.y, fw.y)));
 		float area = (hi.x - lo.x) * (hi.y - lo.y);
@@ -165,11 +186,13 @@ void fragment() {
 			// the skyline across the street
 			float az = atan(rdir.x, rdir.z) * 9.0 + v_world_pos.y * 0.004;
 			float bh = 0.05 + 0.30 * c_hash(vec2(floor(az), 3.0 + floor(seed)));
-			env = mix(env, sky_hor * vec3(0.30, 0.32, 0.35) * (0.7 + 0.6 * c_hash(vec2(floor(az), 9.0))), smoothstep(bh + 0.015, bh - 0.015, rdir.y + 0.12) * 0.7);
+			env = mix(env, sky_hor * vec3(0.36, 0.39, 0.44) * (0.7 + 0.6 * c_hash(vec2(floor(az), 9.0))),
+				smoothstep(bh + 0.015, bh - 0.015, rdir.y + 0.12) * mix(0.62, 0.22, smoothstep(0.0, -0.45, rdir.y)));   // seen from above: more sky
 		}
+		env = mix(env, sky_hor * 0.9 + sky_top * 0.25, 0.42 * (1.0 - punched));      // the bright lower sky dominates in curtain walls
 		vec3 tint = mix(vec3(1.0), sqrt(glass_tint) * 1.35, 0.8);
 		vec3 glass = mix(room * tint, glass_tint * 0.10, (1.0 - punched) * 0.35) * shade;
-		vec3 glass_em = env * tint * mirror * (0.55 + 0.45 * shade) * 0.8;
+		vec3 glass_em = env * tint * mirror * (0.55 + 0.45 * shade) * mix(0.78, 1.12, UV.y * (1.0 - punched));   // towers brighten towards the sky
 
 		// ---- wall ----
 		vec3 wall = fcol;
@@ -206,9 +229,13 @@ void fragment() {
 		} else {
 			// curtain wall: metal mullions and dark glass spandrels between floors
 			float spandrel = 1.0 - step(lo.y, f.y);
-			wall = mix(wall * 0.80, wall * 0.55, spandrel * 0.6);
+			wall = lay > 1.5 ? wall * (lay > 2.5 ? 0.92 : 0.86) : mix(wall * 0.80, wall * 0.55, spandrel * 0.6);
 			rough = 0.42;
 			spec = 0.5;
+		}
+		// a darker stone base under two floors of the lighter styles
+		if (punched > 0.5 && lay > 0.5 && v_dim.y > 0.0 && wall_h > 14.0) {
+			wall *= mix(vec3(0.58, 0.56, 0.55), vec3(1.0), step(csz.y * 2.0, up_m));
 		}
 		// reveal sides: lit sill, dark head
 		vec3 rev = wall * mix(0.95, 0.40, step(hi.y, fp.y + 0.001)) * mix(1.0, 0.62, step(fp.x, lo.x) + step(hi.x, fp.x));

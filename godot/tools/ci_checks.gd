@@ -8,11 +8,11 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 122
+const EXPECTED_CHECKS := 127
 const SECTIONS := ["demo_city", "bank", "council", "districts_and_hanok", "utility_lines",
 	"fire_dispatch", "traffic", "commute", "dust_scenario", "save_roundtrip",
 	"backup_and_restore", "stage1_controls", "audio_synth", "mobile_large_city", "stage3_diagnostics_and_transit",
-	"road_craft_and_ux", "stage4_landscape_and_variety", "signs_and_city_scale", "city_simulator_lab", "ai_tools",
+	"road_craft_and_ux", "stage4_landscape_and_variety", "signs_and_city_scale", "surface_shading", "city_simulator_lab", "ai_tools",
 	"uiwang_map", "newyork_map", "seoul_map"]
 
 func check(name: String, ok: bool, info: String = "") -> void:
@@ -941,6 +941,71 @@ func stage4_landscape_and_variety() -> void:
 	TerrainField.reset_edits()
 
 # Sign anchoring & city-scale skyscraper balance regression checks
+# Facades: every box wall knows its own size (the shader lays windows out from it), the phone shader builds exist and
+# keep their parameters, and the long-range sun shadows stay on the filter that works
+func surface_shading() -> void:
+	var bb := BuildingBuilder.new()
+	bb.particles_enabled = false
+	var b := {"id": 7, "type": "res_high", "pos": Vector3.ZERO, "yaw": 0.6, "w": 24.0, "d": 18.0, "h": 60.0,
+		"level": 3, "style": 0, "status": "active", "zoned": true, "name": ""}
+	var n := bb.build_building(b)
+	var walls := 0
+	var whole := true
+	var am: ArrayMesh = (n.get_meta("merged") as MeshInstance3D).mesh
+	for i in range(am.get_surface_count()):
+		var fm := am.surface_get_material(i) as ShaderMaterial
+		if fm == null or not bb.facade_mats.has(fm):
+			continue
+		var arr := am.surface_get_arrays(i)
+		var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var ns: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+		var uv: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV]
+		var dim: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV2]
+		for q in range(vs.size() - 2):
+			# box meshes interleave opposite faces: corner q + 2 lies on the same wall
+			if absf(ns[q].y) > 0.5 or dim[q].x < 0.5 or not ns[q].is_equal_approx(ns[q + 2]) or absf((vs[q + 2] - vs[q]).dot(ns[q])) > 0.01:
+				continue
+			walls += 1
+			# metres between two corners must match the baked size
+			var duv := (uv[q + 2] - uv[q]) * Vector2(dim[q].x, absf(dim[q].y))
+			if absf(duv.length() - vs[q].distance_to(vs[q + 2])) > 0.05:
+				whole = false
+	check("gfx.facade_wall_coordinates", walls >= 4 and whole, "walls=%d" % walls)
+	n.free()
+	bb.mobile_simple = true
+	bb.collect_out = {}
+	bb.collect_xf = Transform3D(Basis(Vector3.UP, 0.6), Vector3(100, 0, 50))
+	for i in range(6):
+		b["id"] = 10 + i
+		b["style"] = i
+		bb.build_building(b).free()
+	var tints := {}
+	var baked := true
+	for mat in bb.collect_out.keys():
+		if mat is ShaderMaterial and bb.facade_mats.has(mat):
+			var arr := BuildingBuilder.arrays_of(bb.collect_out[mat])
+			baked = baked and arr[Mesh.ARRAY_TEX_UV2] != null and (arr[Mesh.ARRAY_TEX_UV2] as PackedVector2Array).size() == (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+			for c in arr[Mesh.ARRAY_COLOR]:
+				tints[Color(c.r, c.g, c.b).to_html(false)] = true
+	check("gfx.mobile_chunk_variety", baked and tints.size() >= 4 and bb.collect_out.size() <= 2, "tints=%d materials=%d" % [tints.size(), bb.collect_out.size()])
+	bb.collect_out = null
+	bb.mobile_simple = false
+	var m: ShaderMaterial = bb.mat_brick_red
+	bb.set_lite_shaders(true, true)
+	var lite_ok: bool = m.shader.resource_path.ends_with("skyscraper_interior_lite.gdshader") and m.get_shader_parameter("brick") == 1.0
+	var road_lite: bool = (bb.mat_road_2 as ShaderMaterial).shader.resource_path.ends_with("road_pbr_lite.gdshader")
+	bb.set_lite_shaders(false, false)
+	check("gfx.phone_shader_swap", lite_ok and road_lite and m.shader.resource_path.ends_with("skyscraper_interior.gdshader"))
+	var crown := DetailMeshes.crown("round", 1.0, 1.7)
+	var cb := crown.get_aabb()
+	check("gfx.leaf_card_crown", crown == DetailMeshes.crown("round", 1.0, 1.7) and cb.size.x > 1.4 and cb.size.x < 3.4 and cb.size.y > 1.2, "size=%s" % cb.size)
+	var src := FileAccess.get_file_as_string("res://scripts/main_city.gd")
+	var ang_ok := true
+	for line in src.split("\n"):
+		if line.contains("light_angular_distance =") and not line.strip_edges().ends_with("= 0.0"):
+			ang_ok = false
+	check("gfx.sun_shadow_filter", ang_ok and src.contains("light_angular_distance = 0.0"))
+
 func signs_and_city_scale() -> void:
 	# 1) Verify Korean vertical signs are strictly anchored to actual podium/wall heights & Z planes (zero floating)
 	var bb := BuildingBuilder.new()

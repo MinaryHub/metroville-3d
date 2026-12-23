@@ -238,6 +238,7 @@ func _process(delta: float) -> void:
 	flush_shadow_proxies(false)
 	flush_usec = Time.get_ticks_usec() - ft
 	_update_street_lights(delta)
+	_update_lamp_pools(delta)
 	if transit_overlay.visible:
 		_animate_trains()
 	for bid in _rotors.keys():
@@ -263,6 +264,10 @@ func _process(delta: float) -> void:
 func set_night_factor(night_val: float) -> void:
 	B.set_night_factor(night_val)
 	_night = night_val
+	if _pool_mmi != null:
+		_pool_mmi.visible = night_val > 0.08
+	if _beam_mmi != null:
+		_beam_mmi.visible = night_val > 0.25 and head_beams
 
 func set_street_light_budget(n: int) -> void:
 	street_lights_max = n
@@ -2262,6 +2267,11 @@ func _veh_kind(v: Dictionary) -> String:
 	var h: int = int(v["id"]) % 23
 	return "suv" if h < 8 else "sedan"
 
+# Headlight beams on the road at night (one instanced draw)
+var head_beams := true
+var lean_lamps := false      # phones: bridges, motorways and short streets get lamp light without the posts
+var _beam_mmi: MultiMeshInstance3D
+
 var _veh_vis: Dictionary = {}     # vehicle id -> [pos, dir, frame]
 var _veh_last_us: int = 0
 var _veh_frame: int = 0
@@ -2279,6 +2289,8 @@ func sync_vehicles(sim: CitySimulation) -> void:
 	_veh_frame += 1
 	var kp := 1.0 - exp(-dt * 9.0)
 	var kd := 1.0 - exp(-dt * 7.0)
+	var beams := _beam_mmi != null and _beam_mmi.visible
+	var bn := 0
 	var counts := {}
 	for k in VEH_KINDS:
 		counts[k] = 0
@@ -2318,6 +2330,9 @@ func sync_vehicles(sim: CitySimulation) -> void:
 		var basis := Basis(Vector3.UP, atan2(flat.x, flat.z)) * Basis(Vector3.RIGHT, -pitch)
 		var pos: Vector3 = (vis[0] as Vector3) - Vector3(0, 0.35, 0)
 		mm.set_instance_transform(idx, Transform3D(basis, pos))
+		if beams:
+			_beam_mmi.multimesh.set_instance_transform(bn, Transform3D(basis, pos))
+			bn += 1
 		var col: Color = CAR_PALETTE[int(v["color_idx"]) % CAR_PALETTE.size()]
 		if k == "bus":
 			col = v.get("bus_color", Color(0.20, 0.42, 0.85))
@@ -2326,6 +2341,8 @@ func sync_vehicles(sim: CitySimulation) -> void:
 		mm.set_instance_custom_data(idx, col)
 	for k in VEH_KINDS:
 		(_veh_mm[k] as MultiMesh).visible_instance_count = counts[k]
+	if beams:
+		_beam_mmi.multimesh.visible_instance_count = bn
 	if _veh_frame % 120 == 0:
 		for vid in _veh_vis.keys():
 			if _veh_frame - int(_veh_vis[vid][2]) > 30:
@@ -2354,6 +2371,19 @@ func _init_vehicle_multimeshes() -> void:
 		mmi.material_override = _veh_mat
 		add_child(mmi)
 		_veh_mm[k] = mm
+	_beam_mmi = MultiMeshInstance3D.new()
+	_beam_mmi.name = "HeadBeams"
+	_beam_mmi.multimesh = MultiMesh.new()
+	_beam_mmi.multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	_beam_mmi.multimesh.mesh = DetailMeshes.head_beam()
+	_beam_mmi.multimesh.instance_count = MAX_VEHICLES * VEH_KINDS.size()
+	_beam_mmi.multimesh.visible_instance_count = 0
+	var bmat: ShaderMaterial = _light_pool_mat().duplicate()
+	bmat.set_shader_parameter("light_color", Color(1.0, 0.93, 0.80))
+	_beam_mmi.material_override = bmat
+	_beam_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_beam_mmi.visible = false
+	add_child(_beam_mmi)
 	# Pedestrians
 	_ped_mm = MultiMesh.new()
 	_ped_mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -2705,6 +2735,7 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 	var path_mesh := BoxMesh.new()
 	path_mesh.size = Vector3(1, 1, 1)
 
+	var cards := B.leaf_cards
 	for key in groups.keys():
 		var g: Dictionary = groups[key]
 		var gi := _tree_groups.size()
@@ -2718,20 +2749,32 @@ func _build_valley_forest(sim: CitySimulation) -> void:
 		match g["species"]:
 			"pine":
 				_add_tree_layer(gi, trunk_p, B.mat_trunk, g, Vector3(0, 2.3, 0), 0.0, false)
+				if cards:
+					_add_tree_layer(gi, DetailMeshes.crown("cone", 3.9, 11.5), B.mat_leaf_pine, g, Vector3(0, 7.6, 0), 0.0, true)
+					continue
 				_add_tree_layer(gi, cone1, B.mat_pine, g, Vector3(0, 6.4 if lite_forest else 5.2, 0), 0.0, true)
 				if not lite_forest:
 					_add_tree_layer(gi, cone2, B.mat_pine, g, Vector3(0.12, 8.2, -0.1), 0.7, true)
 					_add_tree_layer(gi, cone3, B.mat_pine, g, Vector3(-0.1, 10.9, 0.1), 1.4, true)
 			"oak":
 				_add_tree_layer(gi, trunk_o, B.mat_trunk, g, Vector3(0, 2.5, 0), 0.0, false)
+				if cards:
+					_add_tree_layer(gi, DetailMeshes.crown("round", 4.3, 6.8), B.mat_leaf, g, Vector3(0, 7.0, 0), 0.0, true)
+					continue
 				_add_tree_layer(gi, sp_main, B.mat_oak, g, Vector3(0, 7.0, 0), 0.0, true)
 				if not lite_forest:
 					_add_tree_layer(gi, sp_sub, B.mat_oak, g, Vector3(1.9, 6.1, 1.1), 0.0, true)
 					_add_tree_layer(gi, sp_sub, B.mat_oak, g, Vector3(-1.7, 6.4, -1.2), 0.0, true)
 			"poplar":
 				_add_tree_layer(gi, trunk_pop, B.mat_trunk, g, Vector3(0, 2.0, 0), 0.0, false)
+				if cards:
+					_add_tree_layer(gi, DetailMeshes.crown("column", 2.0, 9.4), B.mat_leaf, g, Vector3(0, 7.6, 0), 0.0, true)
+					continue
 				_add_tree_layer(gi, sp_pop, B.mat_oak, g, Vector3(0, 7.6, 0), 0.0, true)
 			"bush":
+				if cards:
+					_add_tree_layer(gi, DetailMeshes.crown("bush", 1.4, 2.0), B.mat_leaf, g, Vector3(0, 0.6, 0), 0.0, true)
+					continue
 				_add_tree_layer(gi, sp_bush, B.mat_oak, g, Vector3(0, 0.55, 0), 0.0, true)
 			"rock":
 				_add_tree_layer(gi, rock_mesh, rock_mat, g, Vector3.ZERO, 0.0, true)
@@ -2952,7 +2995,7 @@ func _add_tree_layer(gi: int, mesh: Mesh, mat: Material, g: Dictionary, local_of
 	mmi.material_override = mat
 	mmi.position = org
 	# Engine HLOD: chunks fade out with distance (the terrain shader paints far forests as canopy colour)
-	var small: bool = mesh is ArrayMesh or (mesh is SphereMesh and (mesh as SphereMesh).radius < 1.5)
+	var small: bool = (mesh is ArrayMesh and (mesh as ArrayMesh).get_aabb().size.y < 4.0) or (mesh is SphereMesh and (mesh as SphereMesh).radius < 1.5)
 	mmi.visibility_range_end = minf(2600.0, forest_vis_range * 0.65) if small else forest_vis_range
 	mmi.visibility_range_end_margin = 200.0
 	mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
@@ -3036,8 +3079,11 @@ func rebuild_landscape(sim: CitySimulation) -> void:
 				cols.append(PINE_PALETTE[i % PINE_PALETTE.size()])
 			var c1 := CylinderMesh.new(); c1.top_radius = 0.15; c1.bottom_radius = 3.2; c1.height = 6.2; c1.radial_segments = 7
 			var c2 := CylinderMesh.new(); c2.top_radius = 0.08; c2.bottom_radius = 2.2; c2.height = 4.8; c2.radial_segments = 7
-			_add_landscape_mm(troot, "PlantedPinesLow", c1, B.mat_pine, xfs1, cols, true)
-			_add_landscape_mm(troot, "PlantedPinesTop", c2, B.mat_pine, xfs2, cols, true)
+			if B.leaf_cards:
+				_add_landscape_mm(troot, "PlantedPines", DetailMeshes.crown("cone", 3.2, 9.4), B.mat_leaf_pine, xfs1.map(func(x: Transform3D): return x.translated_local(Vector3(0, 1.2, 0))), cols, true)
+			else:
+				_add_landscape_mm(troot, "PlantedPinesLow", c1, B.mat_pine, xfs1, cols, true)
+				_add_landscape_mm(troot, "PlantedPinesTop", c2, B.mat_pine, xfs2, cols, true)
 		# Kind 1: Broadleaf (lush rounded crowns with OAK_PALETTE)
 		if not broads.is_empty():
 			var xfs: Array = []
@@ -3047,8 +3093,11 @@ func rebuild_landscape(sim: CitySimulation) -> void:
 				var b := Basis(Vector3.UP, yaw).scaled(Vector3(1.08, 0.86, 1.04) * sc)
 				xfs.append(Transform3D(b, p + Vector3(0.0, 5.6 * sc, 0.0)))
 				cols.append(OAK_PALETTE[i % OAK_PALETTE.size()])
-			var sph := SphereMesh.new(); sph.radius = 3.3; sph.height = 5.6; sph.radial_segments = 9; sph.rings = 5
-			_add_landscape_mm(troot, "PlantedBroads", sph, B.mat_oak, xfs, cols, true)
+			if B.leaf_cards:
+				_add_landscape_mm(troot, "PlantedBroads", DetailMeshes.crown("round", 3.7, 6.4), B.mat_leaf, xfs, cols, true)
+			else:
+				var sph := SphereMesh.new(); sph.radius = 3.3; sph.height = 5.6; sph.radial_segments = 9; sph.rings = 5
+				_add_landscape_mm(troot, "PlantedBroads", sph, B.mat_oak, xfs, cols, true)
 		# Kind 2: Cherry blossom (soft pink crowns with CHERRY_PALETTE)
 		if not cherries.is_empty():
 			var xfs: Array = []
@@ -3058,8 +3107,11 @@ func rebuild_landscape(sim: CitySimulation) -> void:
 				var b := Basis(Vector3.UP, yaw).scaled(Vector3(1.16, 0.78, 1.12) * sc)
 				xfs.append(Transform3D(b, p + Vector3(0.0, 5.3 * sc, 0.0)))
 				cols.append(CHERRY_PALETTE[i % CHERRY_PALETTE.size()])
-			var sph := SphereMesh.new(); sph.radius = 3.4; sph.height = 5.2; sph.radial_segments = 10; sph.rings = 5
-			_add_landscape_mm(troot, "PlantedCherries", sph, _cherry_mm_mat, xfs, cols, true)
+			if B.leaf_cards:
+				_add_landscape_mm(troot, "PlantedCherries", DetailMeshes.crown("round", 3.8, 6.2), B.mat_leaf_cherry, xfs, cols, true)
+			else:
+				var sph := SphereMesh.new(); sph.radius = 3.4; sph.height = 5.2; sph.radial_segments = 10; sph.rings = 5
+				_add_landscape_mm(troot, "PlantedCherries", sph, _cherry_mm_mat, xfs, cols, true)
 
 	# 2) Waterfront Quays (concrete retaining wall + stone promenade deck + railing + waterfront lamps)
 	if not sim.quays.is_empty():
@@ -3255,7 +3307,7 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 				_build_suspension_bridge(net, seg, spec)
 			else:
 				_build_girder_bridge(net, seg, spec, slices, t_start, t_end)   # short crossings: plain beam bridge
-		elif spec["sidewalks"] and elev >= 0 and road_detail > 0:
+		if elev >= 0 and (spec["sidewalks"] or float(spec["asphalt_w"]) >= 9.0):
 			_build_streetlamps(net, seg, spec, t_start, t_end)
 
 	# Intersections: polygon surface following each road's edges, filleted curb corners with sidewalks,
@@ -3288,8 +3340,63 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}) -> void:
 	_lamp_pos = PackedVector3Array()
 	for lp in _chunk_lamps.values():
 		_lamp_pos.append_array(lp)
+	_pool_dirty = true
 	if full:
 		_roads_diff(net)   # remember the current state for later partial rebuilds
+
+# One instanced additive card set lights every street at night (no per-lamp light cost, works on phones too)
+var _pool_mmi: MultiMeshInstance3D
+var _pool_mat: ShaderMaterial
+
+func _light_pool_mat() -> ShaderMaterial:
+	if _pool_mat == null:
+		_pool_mat = ShaderMaterial.new()
+		_pool_mat.shader = load("res://shaders/light_pool.gdshader")
+	return _pool_mat
+
+var _pool_dirty := true
+var _pool_center := Vector3.INF
+var pool_range := 6000.0    # phones light a smaller area around the camera
+var _pool_wait: float = 0.0
+
+# Only at night, only around the camera, and at most about once a second: road edits by day cost nothing here
+func _update_lamp_pools(delta: float) -> void:
+	_pool_wait -= delta
+	if _night <= 0.08 or _pool_wait > 0.0:
+		return
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		return
+	var c := cam.global_position
+	c.y = 0.0
+	if not _pool_dirty and _pool_center.distance_to(c) < pool_range * 0.3:
+		return
+	_pool_dirty = false
+	_pool_center = c
+	_pool_wait = 1.0
+	if _pool_mmi == null:
+		_pool_mmi = MultiMeshInstance3D.new()
+		_pool_mmi.name = "LampPools"
+		_pool_mmi.material_override = _light_pool_mat()
+		_pool_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(_pool_mmi)
+	var buf := PackedFloat32Array()
+	var r2 := pool_range * pool_range
+	for p in _lamp_pos:
+		var dx := p.x - c.x
+		var dz := p.z - c.z
+		if dx * dx + dz * dz < r2:
+			buf.append_array([1.0, 0.0, 0.0, p.x, 0.0, 1.0, 0.0, p.y - 7.30, 0.0, 0.0, 1.0, p.z])
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = DetailMeshes.lamp_light(10.5 if road_detail < 2 else 13.0, 7.4)
+	mm.instance_count = buf.size() / 12
+	if mm.instance_count > 0:
+		mm.buffer = buf
+	_pool_mmi.multimesh = mm
+	# where real lamp lights are added on top (PC), the cards stay softer
+	_pool_mat.set_shader_parameter("strength", 0.34 if street_lights_max >= 16 else 0.46)
+	_pool_mmi.visible = true
 
 const ROAD_CHUNK := 256.0
 # Segments and junctions per area, for partial rebuilds (re-indexed whenever the network changed)
@@ -3897,9 +4004,10 @@ func _build_cable_span(a: Vector3, b: Vector3, sag: float, net: RoadNetwork, seg
 
 func _build_streetlamps(net: RoadNetwork, seg: Dictionary, spec: Dictionary, t_start: float, t_end: float) -> void:
 	var usable_len: float = seg["length"] * (t_end - t_start)
-	var spacing := 28.0 if road_detail >= 2 else 68.0
-	var count := maxi(1, int(floor(usable_len / spacing)))
+	var spacing := 28.0 if road_detail >= 2 else 36.0
+	var count := maxi(2 if usable_len > 16.0 else 1, int(floor(usable_len / spacing)))
 	var sw: float = spec["sidewalk_w"]
+	var posts_only: bool = seg["is_bridge"] or not spec["sidewalks"]   # bridges and motorways: lamps, no trees or benches
 	var hw: float = spec["asphalt_w"] * 0.5
 	var side_off: float = hw + sw * 0.30
 	var is_four: bool = (seg["type"] == RoadNetwork.RoadType.FOUR_LANE)
@@ -3913,11 +4021,18 @@ func _build_streetlamps(net: RoadNetwork, seg: Dictionary, spec: Dictionary, t_s
 		var tan_v := net.sample_tangent(seg, t)
 		var yaw := atan2(tan_v.x, tan_v.z)
 
-		_spawn_arched_lamp(c + r * side_off - Vector3(0, 0.30, 0), -r, yaw)
+		if road_detail <= 0 or (road_detail == 1 and (i % 2 == 0 or usable_len < 136.0)) or (lean_lamps and (posts_only or usable_len < 56.0)):
+			# phone presets: fewer or no lamp posts, only their light at night
+			_note_lamp(c + r * side_off, -r)
+			if is_four:
+				_note_lamp(c - r * side_off, r)
+			continue
+		else:
+			_spawn_arched_lamp(c + r * side_off - Vector3(0, 0.30, 0), -r, yaw)
 		if is_four or i % 2 == 0:
 			_spawn_arched_lamp(c - r * side_off - Vector3(0, 0.30, 0), r, yaw)
 
-		if road_detail < 2:
+		if road_detail < 2 or posts_only:
 			continue
 		# Street trees in sidewalk tree pits (both sides on avenues, alternating on local streets)
 		var mid_t := lerpf(t_start, t_end, (float(i) + 0.5) / float(count))
@@ -3984,6 +4099,9 @@ func _spawn_arched_lamp(base_pos: Vector3, inward: Vector3, yaw: float) -> void:
 	B.spawn_box(roads_root, base_pos + Vector3(0, 0.4, 0), Vector3(0.42, 0.8, 0.42), yaw, B.mat_granite_dark)
 	B.spawn_beam(roads_root, base_pos + Vector3(0, 7.25, 0), base_pos + Vector3(0, 7.65, 0) + inward * 1.9, 0.14, B.mat_aluminum)
 	B.spawn_box(roads_root, base_pos + Vector3(0, 7.55, 0) + inward * 1.95, Vector3(0.55, 0.18, 0.90), yaw, B.mat_lamp_glow)
+	_note_lamp(base_pos, inward)
+
+func _note_lamp(base_pos: Vector3, inward: Vector3) -> void:
 	var lamps: PackedVector3Array = _chunk_lamps.get(_cur_chunk, PackedVector3Array())
 	lamps.append(base_pos + Vector3(0, 7.45, 0) + inward * 1.95)
 	_chunk_lamps[_cur_chunk] = lamps
@@ -3995,11 +4113,9 @@ func _spawn_street_tree(pos: Vector3) -> void:
 	B.spawn_box(roads_root, pos + Vector3(0, 0.345, 0), Vector3(1.1, 0.04, 1.1), 0.0, B.mat_dirt)
 	var tr := B.add_mesh_node(roads_root, "StTreeTrk", B.make_cyl(0.12 * sc, 0.18 * sc, 3.0 * sc), B.mat_trunk)
 	tr.position = pos + Vector3(0, 0.3 + 1.5 * sc, 0)
-	var sp := SphereMesh.new(); sp.radius = 1.75 * sc; sp.height = 3.1 * sc; sp.radial_segments = 10; sp.rings = 6
-	var cn := B.add_mesh_node(roads_root, "StTreeCan", sp, B.mat_street_tree_fol)
+	var cn := B.leaf_ball(roads_root, "StTreeCan", 1.75 * sc, 3.1 * sc)
 	cn.position = pos + Vector3(0, 0.3 + 3.9 * sc, 0)
-	var sp2 := SphereMesh.new(); sp2.radius = 1.2 * sc; sp2.height = 2.1 * sc; sp2.radial_segments = 8; sp2.rings = 5
-	var cn2 := B.add_mesh_node(roads_root, "StTreeCan2", sp2, B.mat_street_tree_fol)
+	var cn2 := B.leaf_ball(roads_root, "StTreeCan2", 1.2 * sc, 2.1 * sc)
 	cn2.position = pos + Vector3(0.7 * sc, 0.3 + 4.9 * sc, -0.4 * sc)
 
 # ---------------------------------------------------------------------------

@@ -363,3 +363,80 @@ static func rock() -> ArrayMesh:
 	st.create_from(am, 0)
 	st.generate_normals()
 	return st.commit()
+
+# Tree crowns made of leaf cards (PC): soft spherical normals, UV2.x = ambient occlusion toward the crown centre.
+# kind: "round", "column", "bush" (leaf clusters in an ellipsoid) or "cone" (tiers of drooping conifer boughs)
+static var _crowns: Dictionary = {}
+
+static func crown(kind: String, radius: float, height: float) -> ArrayMesh:
+	var key := "%s:%.2f:%.2f" % [kind, radius, height]
+	if _crowns.has(key):
+		return _crowns[key]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(kind)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var card := func(c: Vector3, u: Vector3, v: Vector3, nc: Vector3, ao: float) -> void:
+		var ps := [c - u - v, c + u - v, c + u + v, c - u + v]
+		var uvs := [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)]
+		for i in [0, 1, 2, 0, 2, 3]:
+			var p: Vector3 = ps[i]
+			st.set_normal(((p - nc) * Vector3(1.0 / radius, 2.0 / height, 1.0 / radius)).normalized())
+			st.set_uv(uvs[i])
+			st.set_uv2(Vector2(ao, 0.0))
+			st.add_vertex(p)
+	if kind == "cone":
+		var tiers := 7
+		for t in range(tiers):
+			var f := float(t) / float(tiers)
+			var r := radius * (1.0 - f) * 1.05 + radius * 0.10
+			var y := -height * 0.5 + height * f
+			var boughs := 7 - t / 2
+			for k in range(boughs):
+				var a := TAU * (float(k) + 0.5 * float(t % 2) + rng.randf_range(-0.12, 0.12)) / float(boughs)
+				var out := Vector3(cos(a), 0.0, sin(a))
+				var side := Vector3(-sin(a), 0.0, cos(a)) * r * 0.52
+				var tip := out * r + Vector3(0.0, -r * rng.randf_range(0.30, 0.45), 0.0)
+				var base := Vector3(0.0, y + r * 0.42, 0.0)
+				card.call(base + tip * 0.5, side, tip * 0.5, Vector3(0.0, y - r * 0.7, 0.0), 0.55 + 0.45 * f)
+		card.call(Vector3(0, height * 0.46, 0), Vector3(radius * 0.16, 0, 0), Vector3(0, -height * 0.12, 0), Vector3.ZERO, 1.0)
+		card.call(Vector3(0, height * 0.46, 0), Vector3(0, 0, radius * 0.16), Vector3(0, -height * 0.12, 0), Vector3.ZERO, 1.0)
+	else:
+		var n: int = {"round": 46, "column": 30, "bush": 14}.get(kind, 40)
+		var ext := Vector3(radius, height * 0.5, radius)
+		for k in range(n):
+			# even spread over the sphere; some cards sit deeper to close the crown
+			var yy := 1.0 - 2.0 * (float(k) + 0.5) / float(n)
+			var a := float(k) * 2.39996 + rng.randf_range(-0.3, 0.3)
+			var rr := sqrt(maxf(0.0, 1.0 - yy * yy))
+			var dir := Vector3(cos(a) * rr, yy, sin(a) * rr)
+			var depth := rng.randf_range(0.62, 0.86) if k % 4 != 0 else rng.randf_range(0.25, 0.5)
+			var c := dir * ext * depth
+			var nrm := (dir + Vector3(rng.randf_range(-0.6, 0.6), rng.randf_range(-0.2, 0.7), rng.randf_range(-0.6, 0.6))).normalized()
+			var u := nrm.cross(Vector3.UP if absf(nrm.y) < 0.9 else Vector3.RIGHT).normalized().rotated(nrm, rng.randf() * TAU)
+			var v := nrm.cross(u)
+			var s := minf(radius, height * 0.5) * rng.randf_range(0.46, 0.66) * (1.25 if kind == "bush" else 1.0)
+			card.call(c, u * s, v * s, Vector3(0.0, -height * 0.12, 0.0), clampf(0.30 + 0.55 * depth + 0.25 * dir.y, 0.25, 1.0))
+	var am := st.commit()
+	_crowns[key] = am
+	return am
+
+# Night light card per street lamp / vehicle: a flat pool of light on the ground plus a glint at the lamp head.
+# UV2.x: 0 = ground pool, 1 = camera-facing glint, 2 = headlight beam
+static func lamp_light(radius: float, lamp_h: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var q := [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]
+	for i in [0, 1, 2, 0, 2, 3]:
+		st.set_uv(q[i]); st.set_uv2(Vector2(0, 0)); st.add_vertex(Vector3(q[i].x * radius, 0.0, q[i].y * radius))
+	for i in [0, 1, 2, 0, 2, 3]:
+		st.set_uv(q[i]); st.set_uv2(Vector2(1, 0)); st.add_vertex(Vector3(0.0, lamp_h, 0.0))
+	return st.commit()
+
+static func head_beam() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var q := [Vector2(-1, 0), Vector2(1, 0), Vector2(1, 1), Vector2(-1, 1)]
+	for i in [0, 1, 2, 0, 2, 3]:
+		st.set_uv(q[i]); st.set_uv2(Vector2(2, 0)); st.add_vertex(Vector3(q[i].x * 3.4, 0.45, 2.3 + q[i].y * 17.0))
+	return st.commit()

@@ -98,8 +98,6 @@ func _init() -> void:
 	_init_materials()
 
 func set_night_factor(night_val: float) -> void:
-	for m in facade_mats:
-		m.set_shader_parameter("night_factor", night_val)
 	mat_lamp_glow.emission_energy_multiplier = lerpf(0.5, 4.5, night_val)
 	if mat_neon_red != null:
 		mat_neon_red.emission_energy_multiplier = lerpf(0.4, 5.5, night_val)
@@ -224,11 +222,24 @@ func build_building(b: Dictionary) -> Node3D:
 	var abandoned: bool = b["status"] == "abandoned" or b["status"] == "burning" or b["status"] == "flooded"
 	if abandoned:
 		tint = tint * Color(0.78, 0.74, 0.70)
+	if mobile_simple and MOBILE_SIMPLE_TYPES.has(btype):
+		# two shared materials keep draw calls low on phones, so the variety comes from the vertex colour
+		var pal: Array = MOBILE_GLASS_TINTS if pick_facade_mat(b) == mat_glass_blue else MOBILE_WALL_TINTS
+		tint *= pal[absi(style * 5 + int(b["id"]) * 3) % pal.size()]
 	var shop: bool = btype == "com_low" or btype == "com_high" or btype == "mixed"
 	var code := (128 if shop else 0) + (64 if abandoned else 0) + (int(b["id"]) * 37) % 64
 	var attr := Color(clampf(tint.r, 0.0, 1.0), clampf(tint.g, 0.0, 1.0), clampf(tint.b, 0.0, 1.0), 1.0 - float(code) / 255.0)
 	batch(root, 0.0, attr)
 	return root
+
+const MOBILE_WALL_TINTS := [Color(1.0, 1.0, 1.0), Color(0.80, 0.54, 0.40), Color(0.96, 0.90, 0.78), Color(0.72, 0.74, 0.77),
+	Color(0.68, 0.36, 0.30), Color(0.92, 0.82, 0.68), Color(0.82, 0.86, 0.90), Color(0.60, 0.52, 0.46)]
+const MOBILE_GLASS_TINTS := [Color(1.0, 1.0, 1.0), Color(0.46, 0.50, 0.56), Color(0.98, 0.90, 0.78), Color(0.72, 0.88, 0.88)]
+
+# Roof of the simple block models: the facade shader paints roof and parapet, a stair-head breaks up the outline
+func _simple_roof(root: Node3D, bw: float, bd: float, y: float, fmat: Material) -> void:
+	if minf(bw, bd) > 7.0:
+		spawn_box(root, Vector3(bw * 0.18, y + 1.25, -bd * 0.16), Vector3(minf(4.2, bw * 0.3), 2.5, minf(4.8, bd * 0.34)), 0.0, fmat)
 
 # Metropolis maps (tens of thousands of buildings): ordinary zoned buildings as a facade block with a roof cap,
 # so the city builds in reasonable time; towers, landmarks and services keep their full models
@@ -249,10 +260,10 @@ func _build_simple(root: Node3D, b: Dictionary, w: float, d: float, h: float, rn
 		var h1 := h * 0.6
 		spawn_box(root, Vector3(0, h1 * 0.5, 0), Vector3(bw, h1, bd), 0.0, fmat)
 		spawn_box(root, Vector3(0, h1 + (h - h1) * 0.5, 0), Vector3(bw * 0.72, h - h1, bd * 0.72), 0.0, fmat)
-		spawn_box(root, Vector3(0, h + 0.4, 0), Vector3(bw * 0.74, 0.8, bd * 0.74), 0.0, mat_concrete)
+		_simple_roof(root, bw * 0.72, bd * 0.72, h, fmat)
 	else:
 		spawn_box(root, Vector3(0, h * 0.5, 0), Vector3(bw, h, bd), 0.0, fmat)
-		spawn_box(root, Vector3(0, h + 0.4, 0), Vector3(bw + 0.4, 0.8, bd + 0.4), 0.0, mat_concrete)
+		_simple_roof(root, bw, bd, h, fmat)
 	if not mobile_simple and us_style() and h < 60.0 and rng.randf() < 0.3:
 		_water_tower(root, Vector3(bw * 0.2, h + 0.8, -bd * 0.2))
 
@@ -266,14 +277,14 @@ func _build_simple_tower(root: Node3D, b: Dictionary, w: float, d: float, h: flo
 		var h2 := (h - pod_h) - h1
 		spawn_box(root, Vector3(0, pod_h + h1 * 0.5, 0), Vector3(w * 0.84, h1, d * 0.84), 0.0, fmat)
 		spawn_box(root, Vector3(0, pod_h + h1 + h2 * 0.5, 0), Vector3(w * 0.66, h2, d * 0.66), 0.0, fmat)
-		spawn_box(root, Vector3(0, h + 0.5, 0), Vector3(w * 0.68, 1.0, d * 0.68), 0.0, mat_concrete)
+		_simple_roof(root, w * 0.66, d * 0.66, h, fmat)
 		if h >= 280.0:
 			var sp_h := h * 0.14
 			spawn_box(root, Vector3(0, h + sp_h * 0.5, 0), Vector3(1.6, sp_h, 1.6), 0.0, mat_aluminum)
 	else:
 		var sh := h - pod_h
 		spawn_box(root, Vector3(0, pod_h + sh * 0.5, 0), Vector3(w * 0.88, sh, d * 0.88), 0.0, fmat)
-		spawn_box(root, Vector3(0, h + 0.4, 0), Vector3(w * 0.90, 0.8, d * 0.90), 0.0, mat_concrete)
+		_simple_roof(root, w * 0.88, d * 0.88, h, fmat)
 
 func _build_simple_complex(root: Node3D, b: Dictionary) -> void:
 	var w: float = b["w"]
@@ -288,7 +299,7 @@ func _build_simple_complex(root: Node3D, b: Dictionary) -> void:
 		var dd: float = dong["d"]
 		var dh: float = dong["h"]
 		spawn_box(root, dp + Vector3(0, dh * 0.5, 0), Vector3(dw, dh, dd), 0.0, fmat)
-		spawn_box(root, dp + Vector3(0, dh + 0.6, 0), Vector3(dw + 0.4, 1.2, dd + 0.4), 0.0, mat_concrete)
+		spawn_box(root, dp + Vector3(0, dh + 1.3, 0), Vector3(minf(5.0, dw * 0.25), 2.6, dd * 0.5), 0.0, fmat)
 
 # American city look (real-city maps abroad): brownstone row houses, no Korean shop signs
 static func us_style() -> bool:
@@ -1086,12 +1097,10 @@ func _build_house(root: Node3D, w: float, d: float, h: float, style: int, lvl: i
 func _yard_tree(root: Node3D, base: Vector3, sc: float, rng: RandomNumberGenerator) -> void:
 	var tr := add_mesh_node(root, "YardTrunk", make_cyl(0.14 * sc, 0.22 * sc, 2.6 * sc), mat_trunk)
 	tr.position = base + Vector3(0, 1.3 * sc, 0)
-	var sp := SphereMesh.new(); sp.radius = 2.1 * sc; sp.height = 3.6 * sc; sp.radial_segments = 10; sp.rings = 6
-	var cn := add_mesh_node(root, "YardCanopy", sp, mat_street_tree_fol)
+	var cn := leaf_ball(root, "YardCanopy", 2.1 * sc, 3.6 * sc)
 	cn.position = base + Vector3(rng.randf_range(-0.3, 0.3), 3.6 * sc, rng.randf_range(-0.3, 0.3))
 	if rng.randf() < 0.5:
-		var sp2 := SphereMesh.new(); sp2.radius = 1.4 * sc; sp2.height = 2.4 * sc; sp2.radial_segments = 8; sp2.rings = 5
-		var cn2 := add_mesh_node(root, "YardCanopy2", sp2, mat_street_tree_fol)
+		var cn2 := leaf_ball(root, "YardCanopy2", 1.4 * sc, 2.4 * sc)
 		cn2.position = base + Vector3(0.9 * sc, 3.0 * sc, 0.5 * sc)
 
 func _parked_car(root: Node3D, pos: Vector3, yaw: float, rng: RandomNumberGenerator) -> void:
@@ -1633,6 +1642,7 @@ static func append_arrays(dst: Dictionary, arr: Array, xf: Transform3D) -> void:
 		dst["n"] = PackedVector3Array()
 		dst["t"] = PackedFloat32Array()
 		dst["uv"] = PackedVector2Array()
+		dst["uv2"] = PackedVector2Array()
 		dst["c"] = PackedColorArray()
 		dst["i"] = PackedInt32Array()
 	var vv: PackedVector3Array = dst["v"]
@@ -1668,6 +1678,11 @@ static func append_arrays(dst: Dictionary, arr: Array, xf: Transform3D) -> void:
 	else:
 		uu.resize(uu.size() + src_v.size())
 	dst["uv"] = uu
+	var src_uv2 = arr[Mesh.ARRAY_TEX_UV2]
+	if src_uv2 is PackedVector2Array and src_uv2.size() == src_v.size():
+		var u2: PackedVector2Array = dst["uv2"]
+		u2.append_array(src_uv2)
+		dst["uv2"] = u2
 	var cc: PackedColorArray = dst["c"]
 	var src_c = arr[Mesh.ARRAY_COLOR]
 	if src_c is PackedColorArray and src_c.size() == src_v.size():
@@ -1693,9 +1708,56 @@ static func arrays_of(acc: Dictionary) -> Array:
 	arr[Mesh.ARRAY_NORMAL] = acc["n"]
 	arr[Mesh.ARRAY_TANGENT] = acc["t"]
 	arr[Mesh.ARRAY_TEX_UV] = acc["uv"]
+	if (acc["uv2"] as PackedVector2Array).size() == (acc["v"] as PackedVector3Array).size():
+		arr[Mesh.ARRAY_TEX_UV2] = acc["uv2"]
 	arr[Mesh.ARRAY_COLOR] = acc["c"]
 	arr[Mesh.ARRAY_INDEX] = acc["i"]
 	return arr
+
+# Facade surfaces: per-building tint & flags in COLOR, and for every box wall its own 0..1 coordinates (UV) and
+# size in metres (UV2), so the shader lays out whole windows on each wall whatever its size or rotation.
+static var _box_axis: PackedByteArray    # per unit-box vertex: 0 = wall across x, 1 = wall across z, 2 = top/bottom
+static var _box_uv: PackedVector2Array
+
+static func _box_tables() -> void:
+	var arr := unit_box().surface_get_arrays(0)
+	var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var ns: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+	for k in range(vs.size()):
+		var v := vs[k]
+		var n := ns[k]
+		if absf(n.y) > 0.5:
+			_box_axis.append(2)
+			_box_uv.append(Vector2(v.x + 0.5, v.z + 0.5))
+		else:
+			_box_axis.append(0 if absf(n.z) > 0.5 else 1)
+			_box_uv.append(Vector2((v.x * n.z - v.z * n.x) + 0.5, v.y + 0.5))   # along UP x normal
+
+func _bake_facade(arr: Array, parts: Array, attr: Color) -> void:
+	if _box_axis.is_empty():
+		_box_tables()
+	var total := (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+	var cols := PackedColorArray()
+	cols.resize(total)
+	cols.fill(attr)
+	arr[Mesh.ARRAY_COLOR] = cols
+	var uv := PackedVector2Array()
+	var uv2 := PackedVector2Array()
+	var nb := _box_uv.size()
+	for pt in parts:
+		if not pt[0] or uv.size() + nb > total:
+			break
+		var xf: Transform3D = pt[1]
+		var sz := xf.basis.get_scale()
+		var hy := sz.y if xf.origin.y - sz.y * 0.5 < 1.2 else -sz.y   # negative: this wall starts above the street
+		var dims := [Vector2(sz.x, hy), Vector2(sz.z, hy), Vector2(sz.x, sz.z)]
+		uv.append_array(_box_uv)
+		for k in range(nb):
+			uv2.append(dims[_box_axis[k]])
+	uv.resize(total)      # other shapes (sloped crowns) keep UV2 = 0: the shader maps them in world space
+	uv2.resize(total)
+	arr[Mesh.ARRAY_TEX_UV] = uv
+	arr[Mesh.ARRAY_TEX_UV2] = uv2
 
 func batch(root: Node3D, chunk_size: float = 0.0, facade_attr: Variant = null) -> void:
 	var groups: Dictionary = {}
@@ -1709,10 +1771,7 @@ func batch(root: Node3D, chunk_size: float = 0.0, facade_attr: Variant = null) -
 			var g: Dictionary = groups[key]
 			var arr := (g["st"] as SurfaceTool).commit_to_arrays()
 			if facade_attr != null and g["mat"] is ShaderMaterial and facade_mats.has(g["mat"]):
-				var cols := PackedColorArray()
-				cols.resize((arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size())
-				cols.fill(facade_attr)
-				arr[Mesh.ARRAY_COLOR] = cols
+				_bake_facade(arr, g["parts"], facade_attr)
 			var mat: Material = g["mat"]
 			if not (collect_out as Dictionary).has(mat):
 				collect_out[mat] = {}
@@ -1739,10 +1798,7 @@ func batch(root: Node3D, chunk_size: float = 0.0, facade_attr: Variant = null) -
 		# Build the arrays on the CPU and upload once (no read-back from the rendering server)
 		var arr := st.commit_to_arrays()
 		if facade_attr != null and g["mat"] is ShaderMaterial and facade_mats.has(g["mat"]):
-			var cols := PackedColorArray()
-			cols.resize((arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size())
-			cols.fill(facade_attr)
-			arr[Mesh.ARRAY_COLOR] = cols
+			_bake_facade(arr, g["parts"], facade_attr)
 		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 		am.surface_set_material(am.get_surface_count() - 1, g["mat"])
 		if chunk_size <= 0.0:
@@ -1815,7 +1871,7 @@ func _collect(node: Node, xf: Transform3D, groups: Dictionary, order: Array, to_
 		if c is MeshInstance3D and (c as MeshInstance3D).mesh != null:
 			var mi: MeshInstance3D = c
 			var mat: Material = mi.material_override
-			var kind := "A" if mi.mesh is ArrayMesh else "P"
+			var kind := "A" if mi.mesh is ArrayMesh else ("B" if mi.mesh == _unit_box and mat is ShaderMaterial else "P")   # facades: boxes get wall coordinates
 			var ck := "0"
 			if chunk_size > 0.0:
 				ck = "%d_%d" % [int(floor(cxf.origin.x / chunk_size)), int(floor(cxf.origin.z / chunk_size))]
@@ -1823,10 +1879,12 @@ func _collect(node: Node, xf: Transform3D, groups: Dictionary, order: Array, to_
 			if not groups.has(key):
 				var st := SurfaceTool.new()
 				st.begin(Mesh.PRIMITIVE_TRIANGLES)
-				groups[key] = {"st": st, "mat": mat, "nodes": [], "count": 0, "chunk": ck}
+				groups[key] = {"st": st, "mat": mat, "nodes": [], "count": 0, "chunk": ck, "parts": []}
 				order.append(key)
 			var g: Dictionary = groups[key]
 			(g["st"] as SurfaceTool).append_from(_canonical_mesh(mi.mesh), 0, cxf)
+			if mat is ShaderMaterial:
+				g["parts"].append([mi.mesh == _unit_box, cxf])
 			g["nodes"].append(mi)
 			g["count"] += 1
 		_collect(c, cxf, groups, order, to_free, chunk_size)
@@ -1855,9 +1913,24 @@ func _foliage(tint: Color, use_inst: bool, disp: float, sway: float) -> ShaderMa
 	m.set_shader_parameter("sway", sway)
 	return m
 
+# Phone presets swap the big surface shaders for builds without the close-up detail (parameters carry over)
+static func set_lite_shader(m: ShaderMaterial, on: bool) -> void:
+	if m == null or m.shader == null:
+		return
+	var path := m.shader.resource_path
+	var is_lite := path.ends_with("_lite.gdshader")
+	if on != is_lite:
+		m.shader = load(path.replace("_lite.gdshader", ".gdshader") if is_lite else path.replace(".gdshader", "_lite.gdshader"))
+
+func set_lite_shaders(on: bool, paving: bool) -> void:
+	for m in facade_mats + mat_road.values():
+		set_lite_shader(m, on)
+	for m in mat_sidewalk_paver.values() + [mat_junction]:
+		set_lite_shader(m, paving)
+
 func _init_materials() -> void:
 	var road_sh: Shader = load("res://shaders/road_pbr.gdshader")
-	var asphalt := Color(0.15, 0.155, 0.165) if RenderingServer.get_rendering_device() == null else Color(0.29, 0.295, 0.31)
+	var asphalt := Color(0.21, 0.213, 0.222) if RenderingServer.get_rendering_device() == null else Color(0.29, 0.295, 0.31)
 	var an := TextureKit.asphalt_normal()
 	mat_road.clear()
 	for rt in RoadNetwork.ROAD_SPECS.keys():
@@ -1885,10 +1958,12 @@ func _init_materials() -> void:
 	mat_glass_blue = _facade(sh, Color(0.80, 0.84, 0.89), Color(0.28, 0.50, 0.72), 0.13, 0.0, 0.42, 0.29)
 	mat_glass_gold = _facade(sh, Color(0.84, 0.80, 0.72), Color(0.64, 0.54, 0.38), 0.14, 0.0, 0.40, 0.29)
 	mat_glass_emerald = _facade(sh, Color(0.76, 0.82, 0.84), Color(0.24, 0.54, 0.56), 0.12, 0.0, 0.46, 0.29)
-	mat_glass_dark = _facade(sh, Color(0.30, 0.32, 0.36), Color(0.20, 0.28, 0.38), 0.10, 0.0, 0.50, 0.28)
+	mat_glass_dark = _facade(sh, Color(0.30, 0.32, 0.36), Color(0.30, 0.41, 0.54), 0.10, 0.0, 0.50, 0.28)
 	mat_stone_white = _facade(sh, Color(0.90, 0.89, 0.85), Color(0.38, 0.54, 0.66), 0.21, 1.0, 0.46, 0.31)
 	mat_terracotta = _facade(sh, Color(0.78, 0.55, 0.40), Color(0.40, 0.50, 0.58), 0.24, 1.0, 0.46, 0.31)
+	mat_terracotta.set_shader_parameter("brick", 1.0)
 	mat_brick_red = _facade(sh, Color(0.62, 0.31, 0.25), Color(0.36, 0.44, 0.54), 0.26, 1.0, 0.46, 0.31)
+	mat_brick_red.set_shader_parameter("brick", 1.0)
 	mat_house_wall = _facade(sh, Color(0.93, 0.91, 0.86), Color(0.34, 0.44, 0.52), 0.25, 1.0, 0.42, 0.30)
 	mat_shop_wall = _facade(sh, Color(0.86, 0.80, 0.70), Color(0.34, 0.44, 0.52), 0.25, 1.0, 0.40, 0.28)
 	# Korean apartment facades: white / cream concrete with dense punched windows
@@ -1904,14 +1979,14 @@ func _init_materials() -> void:
 	mat_sidewalk = std_mat(Color(0.66, 0.67, 0.68), 0.86, 0.0)
 	mat_sidewalk.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mat_bridge_steel = std_mat(Color(0.86, 0.89, 0.93), 0.34, 0.40)
-	mat_concrete = std_mat(Color(0.70, 0.70, 0.69), 0.88, 0.0)
+	mat_concrete = std_mat(Color(0.60, 0.60, 0.585), 0.9, 0.0)
 	mat_granite_dark = std_mat(Color(0.22, 0.24, 0.27), 0.58, 0.10)
 	mat_aluminum = std_mat(Color(0.76, 0.79, 0.83), 0.34, 0.55)
 	mat_roof_dark = std_mat(Color(0.22, 0.23, 0.26), 0.78, 0.05)
 	mat_solar = std_mat(Color(0.07, 0.15, 0.34), 0.10, 0.80)
 	mat_park_turf = std_mat(Color(0.25, 0.44, 0.15), 0.92, 0.0)
 	mat_lawn = std_mat(Color(0.30, 0.48, 0.17), 0.94, 0.0)
-	mat_paving = std_mat(Color(0.62, 0.61, 0.58), 0.86, 0.0)
+	mat_paving = std_mat(Color(0.54, 0.53, 0.50), 0.86, 0.0)
 	mat_asphalt_lot = std_mat(Color(0.22, 0.23, 0.25), 0.88, 0.0)
 	mat_dirt = std_mat(Color(0.45, 0.36, 0.26), 0.96, 0.0)
 	mat_hedge = std_mat(Color(0.14, 0.30, 0.11), 0.92, 0.0)
@@ -1926,7 +2001,7 @@ func _init_materials() -> void:
 	mat_sound_wall.albedo_color.a = 0.55
 	mat_sound_wall.cull_mode = BaseMaterial3D.CULL_DISABLED
 	# Green waterproof roof paint seen on most Korean flat roofs (옥상 방수 페인트)
-	mat_roof_green = std_mat(Color(0.30, 0.55, 0.38), 0.7, 0.0)
+	mat_roof_green = std_mat(Color(0.25, 0.44, 0.32), 0.8, 0.0)
 	for c in [Color(0.10, 0.36, 0.62), Color(0.62, 0.16, 0.18), Color(0.16, 0.48, 0.34), Color(0.78, 0.52, 0.16), Color(0.36, 0.30, 0.56)]:
 		mat_apt_accents.append(std_mat(c, 0.5, 0.05))
 	for c in [Color(0.92, 0.26, 0.20), Color(0.98, 0.78, 0.16), Color(0.18, 0.52, 0.90), Color(0.30, 0.74, 0.32)]:
@@ -1987,12 +2062,59 @@ func _init_materials() -> void:
 	mat_lamp_glow = _emissive(Color(1.0, 0.88, 0.62), 0.6)
 	mat_beacon_red = _emissive(Color(1.0, 0.12, 0.10), 3.2)
 
+	if RenderingServer.get_rendering_device() != null:
+		# PC: stains and grain on the plain mineral, wood and lawn surfaces (world-space, no UVs needed)
+		var gd := TextureKit.surface_stains()
+		for e in [[mat_concrete, 0.09], [mat_paving, 0.11], [mat_sidewalk, 0.11], [mat_roof_green, 0.10], [mat_roof_dark, 0.12], [mat_asphalt_lot, 0.10],
+				[mat_plaster, 0.10], [mat_stone_base, 0.16], [mat_dirt, 0.12], [mat_lawn, 0.07], [mat_park_turf, 0.07], [mat_industrial, 0.08], [mat_hedge, 0.35]] \
+				+ mat_roofs.map(func(x): return [x, 0.22]):
+			var sm: StandardMaterial3D = e[0]
+			sm.albedo_texture = gd
+			sm.albedo_color = Color(sm.albedo_color.r * 1.12, sm.albedo_color.g * 1.12, sm.albedo_color.b * 1.12).clamp()
+			sm.uv1_triplanar = true
+			sm.uv1_world_triplanar = true
+			sm.uv1_scale = Vector3.ONE * float(e[1])
+
 	mat_preview = StandardMaterial3D.new()
 	mat_preview.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat_preview.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat_preview.albedo_color = Color(0.18, 0.80, 1.0, 0.6)
 	mat_preview.no_depth_test = true
 	mat_preview.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+# Leaf-card crowns (PC, medium quality and up); otherwise simple displaced spheres
+var leaf_cards := false
+var mat_leaf_street: ShaderMaterial
+var mat_leaf: ShaderMaterial
+var mat_leaf_pine: ShaderMaterial
+var mat_leaf_cherry: ShaderMaterial
+
+static func _leaf_mat(tint: Color, needles: bool, blossom: bool) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = load("res://shaders/foliage_cards.gdshader")
+	m.set_shader_parameter("leaf_tex", TextureKit.leaf_card(needles))
+	m.set_shader_parameter("base_tint", tint)
+	m.set_shader_parameter("evergreen", needles)
+	m.set_shader_parameter("sway", 0.05 if needles else 0.10)
+	m.set_shader_parameter("blossom", 1.0 if blossom else 0.0)
+	return m
+
+func set_leaf_cards(on: bool) -> void:
+	leaf_cards = on
+	if on and mat_leaf == null:
+		mat_leaf_street = _leaf_mat(Color(0.27, 0.47, 0.17), false, false)
+		mat_leaf = _leaf_mat(Color(1.0, 1.02, 0.96), false, false)
+		mat_leaf_pine = _leaf_mat(Color(0.98, 1.0, 0.96), true, false)
+		mat_leaf_cherry = _leaf_mat(Color(1.0, 1.0, 1.0), false, true)
+
+func leaf_ball(root: Node3D, node_name: String, radius: float, height: float) -> MeshInstance3D:
+	if leaf_cards:
+		var c := add_mesh_node(root, node_name, DetailMeshes.crown("round", 1.0, 1.7), mat_leaf_street)
+		c.scale = Vector3(radius * 1.12, height * 1.12 / 1.7, radius * 1.12)
+		c.rotation.y = fposmod(radius * 37.0 + root.position.x, TAU)
+		return c
+	var sp := SphereMesh.new(); sp.radius = radius; sp.height = height; sp.radial_segments = 10 if radius > 1.6 else 8; sp.rings = 6 if radius > 1.6 else 5
+	return add_mesh_node(root, node_name, sp, mat_street_tree_fol)
 
 # Particle smoke plume (CPUParticles3D works identically on Forward+ and GL Compatibility), excluded from batching
 var _smoke_mesh: QuadMesh
@@ -2335,8 +2457,7 @@ func _build_park_detail(root: Node3D, w: float, d: float) -> void:
 			var tz: float = float(sz) * (d * 0.34)
 			var tr := add_mesh_node(root, "ParkTrk", make_cyl(0.22, 0.34, 3.0), mat_trunk)
 			tr.position = Vector3(tx, 1.8, tz)
-			var sp := SphereMesh.new(); sp.radius = 2.4; sp.height = 4.0; sp.radial_segments = 9; sp.rings = 5
-			var cn := add_mesh_node(root, "ParkCan", sp, mat_street_tree_fol)
+			var cn := leaf_ball(root, "ParkCan", 2.4, 4.0)
 			cn.position = Vector3(tx, 4.4, tz)
 	for lx in [-w * 0.26, w * 0.26]:
 		var lp := add_mesh_node(root, "ParkLamp", make_cyl(0.08, 0.12, 4.4), mat_granite_dark)

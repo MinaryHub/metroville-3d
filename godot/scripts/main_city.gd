@@ -12,6 +12,7 @@ var world_env: WorldEnvironment
 var sky_mat: ShaderMaterial
 var water_mat: ShaderMaterial
 var terrain_mat: ShaderMaterial
+var outer_mat: ShaderMaterial
 var cam_attr: CameraAttributesPractical
 var probe: ReflectionProbe
 var _probe_timer: float = 0.0
@@ -1195,9 +1196,7 @@ func _process(delta: float) -> void:
 	pt = _pmark("ambient", pt)
 	_vis_hours = fmod(_vis_hours + delta * _speed_mult * 24.0 / 480.0, 24.0)
 	_cloud_t += delta * 0.004 * (0.5 + _speed_mult)
-	if sky_mat != null:
-		sky_mat.set_shader_parameter("cloud_time", _cloud_t)
-	# Cloud shadows drift across the ground in step with the sky layer
+	# Clouds and their shadows drift together (a global: changing the sky material itself would re-render its cube map)
 	RenderingServer.global_shader_parameter_set("cloud_offset", Vector2(_cloud_t * 0.9, _cloud_t * 0.32))
 	# Reflection probe re-capture (throttled) after the skyline changes
 	_probe_timer -= delta
@@ -2482,6 +2481,10 @@ func _cycle_lighting() -> void:
 	_light_mode = (_light_mode + 1) % 4
 	_apply_lighting()
 
+const GL_SHADOWED_SUN := 0.34
+
+var _sky_pushed: int = 0
+
 func _apply_lighting() -> void:
 	var elev := 42.0
 	var azim := 38.0
@@ -2504,19 +2507,10 @@ func _apply_lighting() -> void:
 	sun_light.rotation_degrees = Vector3(-maxf(6.0, absf(elev)) if night < 0.99 else -40.0, azim, 0.0)
 	var sun_col := Color(1.0, 0.95, 0.88).lerp(Color(1.0, 0.58, 0.30), sunset).lerp(Color(0.40, 0.52, 0.80), night)
 	sun_light.light_color = sun_col
-	sun_light.light_energy = lerpf(lerpf(1.45, 1.15, sunset), 0.2, night)
+	sun_light.light_energy = lerpf(lerpf(1.85, 1.55, sunset), 0.42, night)
 
 	var top_col := Color(0.15, 0.38, 0.76).lerp(Color(0.20, 0.26, 0.48), sunset).lerp(Color(0.01, 0.025, 0.07), night)
 	var hor_col := Color(0.64, 0.79, 0.94).lerp(Color(0.98, 0.62, 0.40), sunset).lerp(Color(0.05, 0.09, 0.17), night)
-	sky_mat.set_shader_parameter("zenith_color", top_col)
-	sky_mat.set_shader_parameter("horizon_color", hor_col)
-	sky_mat.set_shader_parameter("ground_color", hor_col * 0.55)
-	sky_mat.set_shader_parameter("sun_glow_color", Color(1.0, 0.88, 0.66).lerp(Color(1.0, 0.55, 0.28), sunset))
-	sky_mat.set_shader_parameter("cloud_lit_color", Color(1.0, 0.99, 0.96).lerp(Color(1.0, 0.72, 0.52), sunset))
-	sky_mat.set_shader_parameter("cloud_shadow_color", Color(0.58, 0.64, 0.74).lerp(Color(0.46, 0.36, 0.44), sunset))
-	sky_mat.set_shader_parameter("night", night)
-	sky_mat.set_shader_parameter("sunset", sunset)
-
 	# Weather: overcast rain and yellow-grey fine-dust haze (미세먼지)
 	var rain: float = sim.state.get("rain", 0.0)
 	var pm_f := clampf((float(sim.state.get("pm25", 20.0)) - 25.0) / 60.0, 0.0, 1.0)
@@ -2524,20 +2518,48 @@ func _apply_lighting() -> void:
 	var haze := Color(0.80, 0.76, 0.64).lerp(Color(0.12, 0.11, 0.10), night)
 	top_col = top_col.lerp(grey, rain * 0.75).lerp(haze, pm_f * 0.55)
 	hor_col = hor_col.lerp(grey, rain * 0.6).lerp(haze, pm_f * 0.8)
-	sky_mat.set_shader_parameter("zenith_color", top_col)
-	sky_mat.set_shader_parameter("horizon_color", hor_col)
-	sky_mat.set_shader_parameter("cloud_coverage", lerpf(0.46, 0.95, rain))
+	# Every change to the sky material re-renders its reflection cube map, so the running day-night cycle only
+	# updates it in steps too small to notice (this alone costs phones a cube map render every frame otherwise)
+	var sky_now := Time.get_ticks_msec()
+	if _light_mode != LightPreset.AUTO or sky_now - _sky_pushed > (2000 if is_mobile() else 250) or _sky_pushed == 0:
+		_sky_pushed = sky_now
+		sky_mat.set_shader_parameter("zenith_color", top_col)
+		sky_mat.set_shader_parameter("horizon_color", hor_col)
+		sky_mat.set_shader_parameter("cloud_coverage", lerpf(0.46, 0.95, rain))
+		sky_mat.set_shader_parameter("ground_color", hor_col * 0.55)
+		sky_mat.set_shader_parameter("sun_glow_color", Color(1.0, 0.88, 0.66).lerp(Color(1.0, 0.55, 0.28), sunset))
+		sky_mat.set_shader_parameter("cloud_lit_color", Color(1.0, 0.99, 0.96).lerp(Color(1.0, 0.72, 0.52), sunset))
+		sky_mat.set_shader_parameter("cloud_shadow_color", Color(0.58, 0.64, 0.74).lerp(Color(0.46, 0.36, 0.44), sunset))
+		sky_mat.set_shader_parameter("night", night)
+		sky_mat.set_shader_parameter("sunset", sunset)
+		sky_mat.set_shader_parameter("octaves", 3 if is_mobile() else 5)
 	sun_light.light_energy *= 1.0 - 0.6 * rain - 0.2 * pm_f
+	if RenderingServer.get_rendering_device() == null and sun_light.shadow_enabled:
+		# The Compatibility renderer adds a shadowed sun as a second pass after tone mapping: scale it so the sum
+		# lands where the single-pass renderers do instead of clipping every sunlit wall to white
+		sun_light.light_energy *= lerpf(GL_SHADOWED_SUN, 0.45, night)
 	var env := world_env.environment
-	env.fog_light_color = hor_col.lerp(Color(0.75, 0.82, 0.90), 0.3 * (1.0 - night) * (1.0 - pm_f))
-	env.ambient_light_color = Color(0.50, 0.60, 0.75).lerp(Color(0.10, 0.14, 0.26), night)
-	env.ambient_light_energy = lerpf(1.0, 0.62, night)
-	env.tonemap_exposure = lerpf(lerpf(0.95, 1.0, sunset), 0.95, night)
+	env.fog_light_color = hor_col.lerp(Color(0.75, 0.82, 0.90), 0.3 * (1.0 - night) * (1.0 - pm_f)).lerp(Color(0.62, 0.56, 0.62), sunset * 0.55)
+	# Lighting state for the shaders' analytic reflections (glass, water, wet asphalt)
+	var tl := top_col.srgb_to_linear()
+	var hl := hor_col.srgb_to_linear() + Color(0.030, 0.022, 0.018) * night   # city glow mirrored by glass and water
+	RenderingServer.global_shader_parameter_set("sky_top", Vector3(tl.r, tl.g, tl.b))
+	RenderingServer.global_shader_parameter_set("sky_hor", Vector3(hl.r, hl.g, hl.b))
+	RenderingServer.global_shader_parameter_set("sun_dir", sun_light.basis.z.normalized())
+	RenderingServer.global_shader_parameter_set("city_wet", clampf(rain * 1.3, 0.0, 1.0))
+	# Strong sun over a moderate blue fill keeps form and shadow; at night moonlight plus sky glow keeps the land readable
+	env.ambient_light_color = Color(0.50, 0.60, 0.75).lerp(Color(0.62, 0.50, 0.56), sunset).lerp(Color(0.24, 0.32, 0.52), night)
+	env.ambient_light_energy = lerpf(lerpf(0.62, 0.72, sunset), 1.2, night)
+	env.tonemap_exposure = lerpf(lerpf(0.70, 0.80, sunset), 1.1, night)
+	if RenderingServer.get_rendering_device() == null:
+		env.tonemap_exposure *= lerpf(1.32, 1.35, night)
+		env.adjustment_saturation = 1.0
+		env.adjustment_contrast = 1.0
 
-	water_mat.set_shader_parameter("sky_reflect_color", hor_col * 0.9)
 	RenderingServer.global_shader_parameter_set("cloud_shadow", 0.30 * (1.0 - night) * (1.0 - sunset * 0.6))
 	sun_light.light_volumetric_fog_energy = lerpf(0.9, 1.5, sunset) * (1.0 - night)
-	env.volumetric_fog_albedo = Color(0.92, 0.94, 1.0).lerp(Color(1.0, 0.80, 0.62), sunset).lerp(Color(0.5, 0.55, 0.7), night)
+	env.volumetric_fog_density = lerpf(0.00045, 0.00028, sunset)
+	env.volumetric_fog_albedo = Color(0.92, 0.94, 1.0).lerp(Color(0.96, 0.84, 0.74), sunset).lerp(Color(0.5, 0.55, 0.7), night)
 	renderer.set_night_factor(clampf(night * 1.2 + sunset * 0.25, 0.0, 1.0))
 	RenderingServer.global_shader_parameter_set("city_night", clampf(night * 1.3 + sunset * 0.2, 0.0, 1.0))
 
@@ -2554,7 +2576,9 @@ func _setup_environment_and_sun() -> void:
 	sun_light.shadow_bias = 0.04
 	sun_light.shadow_normal_bias = 1.2
 	sun_light.shadow_blur = 1.3
-	sun_light.light_angular_distance = 0.6
+	sun_light.light_specular = 0.45
+	# Keep at 0: a non-zero angular distance switches Forward+ to PCSS, which lost every shadow with our long ranges
+	sun_light.light_angular_distance = 0.0
 	add_child(sun_light)
 
 	sky_mat = ShaderMaterial.new()
@@ -2581,18 +2605,18 @@ func _setup_environment_and_sun() -> void:
 	env.ssr_fade_out = 2.2
 	env.ssr_depth_tolerance = 0.6
 	env.ssao_enabled = true
-	env.ssao_radius = 2.4
-	env.ssao_intensity = 1.6
+	env.ssao_radius = 3.0
+	env.ssao_intensity = 2.0
 	env.ssao_power = 1.4
 	env.ssao_detail = 0.6
 	env.ssil_enabled = true
 	env.ssil_radius = 6.0
 	env.ssil_intensity = 0.8
 	env.glow_enabled = true
-	env.glow_intensity = 0.22
-	env.glow_bloom = 0.05
-	env.glow_hdr_threshold = 1.25
-	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
+	env.glow_intensity = 0.55
+	env.glow_bloom = 0.0
+	env.glow_hdr_threshold = 1.1
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
 	env.fog_density = 0.00011
@@ -2691,7 +2715,7 @@ func _setup_terrain_and_water() -> void:
 				terrain_root.add_child(mi)
 
 	# Cosmetic distant land beyond the map edge
-	var outer_mat: ShaderMaterial = terrain_mat.duplicate()
+	outer_mat = terrain_mat.duplicate()
 	outer_mat.set_shader_parameter("use_heightmap", false)
 	var outer := MeshInstance3D.new()
 	outer.name = "OuterLand"
@@ -3364,6 +3388,7 @@ func _apply_quality(q: int, save: bool) -> void:
 	if RenderingServer.get_rendering_device() != null:
 		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if q <= 1 else Viewport.SCALING_3D_MODE_BILINEAR
 		vp.scaling_3d_scale = [0.7, 0.85, 1.0, 1.0][q]
+		vp.fsr_sharpness = 1.2   # the default halos every window edge
 	else:
 		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
 		vp.scaling_3d_scale = 0.75 if q == 0 else 1.0
@@ -3373,10 +3398,10 @@ func _apply_quality(q: int, save: bool) -> void:
 	RenderingServer.environment_set_ssao_quality([RenderingServer.ENV_SSAO_QUALITY_VERY_LOW, RenderingServer.ENV_SSAO_QUALITY_MEDIUM, RenderingServer.ENV_SSAO_QUALITY_HIGH, RenderingServer.ENV_SSAO_QUALITY_ULTRA][q], true, 0.5, 2, 50, 300)
 	RenderingServer.environment_set_volumetric_fog_volume_size(64 if q >= 3 else 48, 64 if q >= 3 else 48)
 	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if q >= 1 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun_light.light_angular_distance = 0.6 if q >= 2 else 0.0
+	sun_light.shadow_blur = 1.3 if q >= 2 else 1.0
 	renderer.set_street_light_budget([0, 16, 48, 96][q])
 	renderer.B.particles_enabled = q >= 1
-	var prev_sig := "%s|%d|%s|%s|%.2f|%s|%.0f|%.0f" % [renderer.batched_roads, renderer.road_detail, renderer.B.mobile_simple, renderer.B.no_labels, renderer.forest_scale, renderer.shadow_proxies, renderer.road_vis_range, renderer.bld_vis_range]
+	var prev_sig := "%s|%d|%s|%s|%.2f|%s|%.0f|%.0f|%s" % [renderer.batched_roads, renderer.road_detail, renderer.B.mobile_simple, renderer.B.no_labels, renderer.forest_scale, renderer.shadow_proxies, renderer.road_vis_range, renderer.bld_vis_range, renderer.B.leaf_cards]
 	sun_light.shadow_enabled = true
 	renderer.shadow_proxies = true
 	renderer.batched_roads = false
@@ -3392,6 +3417,10 @@ func _apply_quality(q: int, save: bool) -> void:
 	renderer.max_icons = 400
 	renderer.B.mobile_simple = false
 	renderer.B.no_labels = false
+	renderer.B.set_leaf_cards(q >= 1 and not is_mobile() and RenderingServer.get_rendering_device() != null)
+	renderer.head_beams = q >= 1
+	renderer.lean_lamps = is_mobile()
+	renderer.pool_range = [1600.0, 2400.0, 3500.0, 5000.0][q] if is_mobile() else 6000.0
 	RenderingServer.global_shader_parameter_set("low_gfx", 0.0)
 	if cam != null:
 		cam.far = 60000.0
@@ -3405,12 +3434,18 @@ func _apply_quality(q: int, save: bool) -> void:
 	Engine.max_fps = 0
 	if is_mobile():
 		_apply_mobile_quality(q, vp)
+	if sim != null:
+		_apply_lighting()   # the sun's strength depends on whether it casts shadows
 		peds = [0, 80, 220, 420][q]
-	var new_sig := "%s|%d|%s|%s|%.2f|%s|%.0f|%.0f" % [renderer.batched_roads, renderer.road_detail, renderer.B.mobile_simple, renderer.B.no_labels, renderer.forest_scale, renderer.shadow_proxies, renderer.road_vis_range, renderer.bld_vis_range]
+	var new_sig := "%s|%d|%s|%s|%.2f|%s|%.0f|%.0f|%s" % [renderer.batched_roads, renderer.road_detail, renderer.B.mobile_simple, renderer.B.no_labels, renderer.forest_scale, renderer.shadow_proxies, renderer.road_vis_range, renderer.bld_vis_range, renderer.B.leaf_cards]
 	if peds != renderer.ped_cap:
 		renderer.ped_cap = peds
 		if sim != null and not _busy and prev_sig == new_sig:
 			renderer.respawn_pedestrians(sim.roads)
+	var lite := is_mobile() and q <= 1
+	renderer.B.set_lite_shaders(lite, is_mobile() and q <= 2)
+	for m in [terrain_mat, outer_mat, water_mat]:
+		BuildingBuilder.set_lite_shader(m, lite)
 	hud.set_quality_label(QUALITY_NAMES[q], q)
 	if save:
 		_save_quality(q)
@@ -3438,7 +3473,6 @@ func _apply_mobile_quality(q: int, vp: Viewport) -> void:
 	RenderingServer.directional_shadow_atlas_set_size([1024, 1024, 2048, 4096][q], true)
 	RenderingServer.directional_soft_shadow_filter_set_quality(RenderingServer.SHADOW_QUALITY_HARD if q <= 2 else RenderingServer.SHADOW_QUALITY_SOFT_LOW)
 	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if q <= 1 else (DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if q == 2 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS)
-	sun_light.light_angular_distance = 0.0
 	_shadow_cap = [0.0, 900.0, 1800.0, 4000.0][q]
 	world_env.environment.glow_enabled = q >= 2
 	RenderingServer.global_shader_parameter_set("low_gfx", 1.0 if q <= 1 else 0.0)
@@ -3450,6 +3484,7 @@ func _apply_mobile_quality(q: int, vp: Viewport) -> void:
 	renderer.simple_buildings_from = [0, 400, 2500, CityRenderer.SIMPLE_BUILDINGS_FROM][q]
 	renderer.B.mobile_simple = q <= 1
 	renderer.B.no_labels = q <= 1
+	renderer.head_beams = q >= 2
 	renderer.forest_scale = [0.08, 0.22, 0.50, 1.0][q]
 	renderer.forest_vis_range = [2200.0, 3200.0, 4200.0, 5200.0][q]
 	renderer.road_stream_near = [1800.0, 2000.0, 2200.0, CityRenderer.ROAD_STREAM_NEAR][q]
@@ -3460,7 +3495,7 @@ func _apply_mobile_quality(q: int, vp: Viewport) -> void:
 		sim.vehicle_limit = [50, 100, 170, 260][q]
 		sim.fleet.max_units = [24, 48, 80, 120][q]
 		sim.tick_interval_mul = [2.4, 1.6, 1.2, 1.0][q]
-	renderer.set_street_light_budget([0, 6, 20, 48][q])
+	renderer.set_street_light_budget([0, 0, 8, 32][q])   # the instanced light pools cover the rest
 	if cam != null:
 		cam.far = [16000.0, 24000.0, 40000.0, 60000.0][q]
 	if probe != null:
@@ -3497,6 +3532,9 @@ func _parse_cli_screenshot_args() -> void:
 				var tz := TerrainField.WORLD_CENTER + float(v[1])
 				cam.target = Vector3(tx, TerrainField.sample_height(tx, tz), tz)
 				cam.yaw_deg = float(v[2]); cam.pitch_deg = float(v[3]); cam.distance = float(v[4])
+		if arg == "--rain":
+			sim.state["rain"] = 1.0
+			_apply_lighting()
 		if arg == "--nohud":
 			hud.visible = false
 		if arg == "--cleantoasts":
@@ -3538,7 +3576,8 @@ func _parse_cli_screenshot_args() -> void:
 				sky_mat.set_shader_parameter("cloud_lit_color", Color(1.0, 0.78, 0.56))
 				sky_mat.set_shader_parameter("cloud_shadow_color", Color(0.24, 0.22, 0.38))
 				sky_mat.set_shader_parameter("cloud_coverage", 0.56)
-				water_mat.set_shader_parameter("sky_reflect_color", Color(0.95, 0.56, 0.34))
+				RenderingServer.global_shader_parameter_set("sky_top", Vector3(0.006, 0.02, 0.11))
+				RenderingServer.global_shader_parameter_set("sky_hor", Vector3(0.88, 0.27, 0.09))
 				renderer.set_night_factor(0.76)
 				RenderingServer.global_shader_parameter_set("city_night", 0.82)
 				_weather_t = -999.0

@@ -6,7 +6,7 @@ config_version=5
 [application]
 
 config/name="Metroville 3D"
-config/version="1.30.0"
+config/version="1.31.0"
 config/description="Photorealistic 3D City Builder powered by Godot 4.3"
 run/main_scene="res://scenes/MainCity.tscn"
 config/features=PackedStringArray("4.3", "Forward Plus")
@@ -72,4 +72,20 @@ cloud_shadow={
 low_gfx={
 "type": "float",
 "value": 0.0
+}
+city_wet={
+"type": "float",
+"value": 0.0
+}
+sun_dir={
+"type": "vec3",
+"value": Vector3(0.4, 0.75, 0.5)
+}
+sky_top={
+"type": "vec3",
+"value": Vector3(0.05, 0.16, 0.5)
+}
+sky_hor={
+"type": "vec3",
+"value": Vector3(0.45, 0.62, 0.85)
 }

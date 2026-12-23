@@ -476,8 +476,8 @@ func _build_regional_highway() -> Array:
 		seg["regional"] = true
 	return [hw0, hw1, hw2, hw3]
 
-func new_city() -> void:
-	rng.seed = Time.get_ticks_usec()
+func new_city(p_seed: int = -1) -> void:   # a fixed seed makes test runs repeatable
+	rng.seed = p_seed if p_seed >= 0 else Time.get_ticks_usec()
 	_clear_all()
 	_reset_state()
 	state["mode"] = "new"
@@ -3943,7 +3943,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["unc_police"] = float(acc["u_police"]) / all_f
 	state["upkeep_aging"] = int(round(aging_f))
 	state["upkeep_admin"] = CityCouncil.admin_cost(pop)
-	state["upkeep_contract"] = CityCouncil.contract_cost(pop, float(int(acc["u_fire"]) + int(acc["u_health"]) + int(acc["u_police"])), day_now - int(state["founded"]))
+	state["peak_pop"] = maxi(int(state["peak_pop"]), pop)   # a town that empties out keeps its obligations
+	state["upkeep_contract"] = CityCouncil.contract_cost(int(state["peak_pop"]), float(int(acc["u_fire"]) + int(acc["u_health"]) + int(acc["u_police"])), day_now - int(state["founded"]))
 	state["upkeep_extra"] = int(CityCouncil.mod(self, "cost"))
 	state["income_extra"] = int(CityCouncil.mod(self, "income"))
 	# Road upkeep (cached until road network changes)

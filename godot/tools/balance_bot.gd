@@ -35,7 +35,7 @@ func _init() -> void:
 	if scenario == "demo":
 		sim.reset_and_build_demo()
 	else:
-		sim.new_city()
+		sim.new_city(int(arg("seed", "7")))
 	sim.rng.seed = int(arg("seed", "7"))
 	seed(int(arg("seed", "7")))   # Array.shuffle() below uses the global generator
 	var tax := float(arg("tax", "9")) / 100.0

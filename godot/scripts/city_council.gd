@@ -92,6 +92,7 @@ const PETITIONS := {
 static func init_state(st: Dictionary) -> void:
 	st.merge({
 		"founded": -1000,            # day a new town was founded (existing cities: long ago)
+		"peak_pop": 0,               # highest population so far: sets the size of the service contracts
 		"council": true,             # false: no issues / petitions / dismissal (scenarios switch themselves off)
 		"upkeep_admin": 0, "upkeep_aging": 0, "upkeep_contract": 0, "upkeep_extra": 0, "income_extra": 0,
 		"unc_fire": 0.0, "unc_health": 0.0, "unc_police": 0.0,

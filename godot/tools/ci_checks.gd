@@ -8,7 +8,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 121
+const EXPECTED_CHECKS := 122
 const SECTIONS := ["demo_city", "bank", "council", "districts_and_hanok", "utility_lines",
 	"fire_dispatch", "traffic", "commute", "dust_scenario", "save_roundtrip",
 	"backup_and_restore", "stage1_controls", "audio_synth", "mobile_large_city", "stage3_diagnostics_and_transit",
@@ -239,6 +239,12 @@ func council() -> void:
 	var ai_ok := ai.execute("decide_issue", {"choice": 1})
 	check("council.ai_decides_issue", hall.has("issue") and not bool(ai_bad["ok"]) and bool(ai_ok["ok"]) and (ai_sim.state["issue"] as Dictionary).is_empty()
 		and int(ai_sim.state["treasury"]) < 500000 and not bool(ai.execute("decide_issue", {"choice": 0})["ok"]), str(ai_ok))
+	# a town that empties out keeps paying for its contracts (found by the balance bot: it used to turn a profit)
+	var pk := CitySimulation.new()
+	pk.new_city(7)
+	pk.state["peak_pop"] = 2500
+	pk.run_tick(0.0)
+	check("council.peak_population_kept", int(pk.state["population"]) < 2500 and int(pk.state["peak_pop"]) == 2500, "pop=%d peak=%d" % [int(pk.state["population"]), int(pk.state["peak_pop"])])
 
 func districts_and_hanok() -> void:
 	var sim := demo()

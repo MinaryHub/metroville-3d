@@ -103,6 +103,8 @@ static func definitions() -> Array:
 		", ".join(CitySimulation.BUDGET_KEYS.map(func(k): return "%s=%s" % [k, CitySimulation.BUDGET_NAMES[k]])),
 		{"service": {"type": "string", "enum": CitySimulation.BUDGET_KEYS}, "percent": {"type": "number", "description": "50~150"}}, ["service", "percent"]))
 	defs.append(_fn("set_policy", "도시 정책 시행/폐지.", {"policy": {"type": "string", "enum": CitySimulation.POLICIES.keys()}, "enabled": {"type": "boolean"}}, ["policy", "enabled"]))
+	defs.append(_fn("decide_issue", "시정 현안(get_city_status의 city_hall.issue)에 대한 결정. choice는 choices 배열의 번호(0부터). 결정하지 않으면 기한 뒤 마지막 선택지로 처리됩니다.",
+		{"choice": {"type": "integer", "description": "0~2"}}, ["choice"]))
 	defs.append(_fn("buy_land", "좌표가 속한 1km×1km 토지 구역을 매입 (소유 토지와 맞닿아야 함). 소유하지 않은 땅에는 아무것도 지을 수 없습니다.", _xy(), ["x", "y"]))
 	defs.append(_fn("bulldoze", "반경 안의 건물 또는 도로를 철거. 사용자가 철거를 원할 때만 사용하세요.",
 		_merge(_xy(), {"radius": {"type": "number", "description": "반경 m (10~200)"}, "target": {"type": "string", "enum": ["buildings", "roads"]}}), ["x", "y", "radius", "target"]))
@@ -173,6 +175,7 @@ static func describe(name: String, args: Dictionary) -> String:
 		"build_bus_line": return "버스 노선 개설 · 정류장 %d곳" % _pts(args.get("stops", [])).size()
 		"set_tax": return "세율 조정: %s %s%%" % [str(args.get("category", "")), str(args.get("percent", ""))]
 		"set_budget": return "예산 배정: %s %s%%" % [CitySimulation.BUDGET_NAMES.get(str(args.get("service", "")), str(args.get("service", ""))), str(args.get("percent", ""))]
+		"decide_issue": return "시정 현안 결정 (선택지 %d)" % (int(args.get("choice", 0)) + 1)
 		"set_policy": return "정책 %s: %s" % ["시행" if args.get("enabled", true) else "폐지", CitySimulation.POLICIES.get(str(args.get("policy", "")), {}).get("name", str(args.get("policy", "")))]
 		"buy_land": return "토지 매입" + at
 		"bulldoze": return "철거 (%s)%s" % ["건물" if str(args.get("target", "")) == "buildings" else "도로", at]
@@ -234,6 +237,7 @@ func execute(name: String, args: Dictionary) -> Dictionary:
 		"set_tax": out = set_tax(args)
 		"set_budget": out = set_budget(args)
 		"set_policy": out = set_policy(args)
+		"decide_issue": out = decide_issue(args)
 		"buy_land": out = buy_land(args)
 		"bulldoze": out = bulldoze(args)
 		"build_new_town": out = build_new_town(args)
@@ -359,6 +363,9 @@ func get_city_status() -> Dictionary:
 		"policies_on": (st["policies"] as Dictionary).keys(), "metro_lines": sim.metro_lines.size(), "bus_lines": sim.bus_lines.size(),
 		"bank": {"credit_grade": sim.credit_grade(), "debt": sim.total_debt(), "daily_repayment": int(st["upkeep_loans"]),
 			"loans": (st["loans"] as Array).map(func(l): return {"loan": l["id"], "days_left": int(l["left"]), "daily": int(l["daily"])})},
+		"daily_expenses": {"roads": int(st["upkeep_roads"]), "services": int(st["upkeep_services"]), "transit": int(st["upkeep_transit"]), "policies": int(st["upkeep_policy"]),
+			"imports": int(st["upkeep_import"]), "administration": int(st["upkeep_admin"]), "contracted_fire_health_police": int(st["upkeep_contract"]), "aging_repairs": int(st["upkeep_aging"])},
+		"city_hall": _city_hall(),
 		"districts": _district_list(),
 		"traffic": {"flow": snappedf(float(st["traffic_flow"]), 0.01), "signalized_junctions": _count_signals(), "cars_waiting_at_red": sim.signal_waits,
 			"oneway_streets": sim.roads.segments.values().filter(func(s): return int(s.get("oneway", 0)) != 0).size(), "most_congested": _congested(4)},
@@ -368,6 +375,30 @@ func get_city_status() -> Dictionary:
 			"garbage_reach_m": int(UtilityNet.GARBAGE_REACH)},
 		"utility_networks": {"power_grids_with_plants": int(st["power_grids"]), "buildings_off_grid": int(st["util_nogrid"]), "buildings_low_water_pressure": int(st["util_lowpress"]),
 			"sewage_out_of_plant_reach_m3": int(st["sewage_unserved"]), "lines": sim.util.lines.size(), "water_reach_m": int(UtilityNet.WATER_REACH), "sewer_reach_m": int(UtilityNet.SEWER_REACH)}}
+
+# Issue waiting for a decision, open petitions and how close the mayor is to dismissal
+func _city_hall() -> Dictionary:
+	var st := sim.state
+	var out := {"uncovered_percent": {"fire": int(float(st["unc_fire"]) * 100.0), "health": int(float(st["unc_health"]) * 100.0), "police": int(float(st["unc_police"]) * 100.0)},
+		"days_until_dismissal": CityCouncil.days_to_dismissal(sim) if int(st["fiscal_stage"]) > 0 else null,
+		"petitions": (st["petitions"] as Array).map(func(p): return {"request": CityCouncil.petition_text(p), "days_left": int(p["days_left"]), "reward": int(p["reward"])})}
+	var iss: Dictionary = st["issue"]
+	if not iss.is_empty():
+		var d: Dictionary = CityCouncil.ISSUES[iss["id"]]
+		out["issue"] = {"title": d["title"], "description": d["desc"], "days_left": int(iss["days_left"]),
+			"choices": (d["choices"] as Array).map(func(c): return {"label": c["label"], "effect": c["note"], "cost": CityCouncil.cost_of(sim, c)})}
+	return out
+
+func decide_issue(args: Dictionary) -> Dictionary:
+	var iss: Dictionary = sim.state["issue"]
+	if iss.is_empty():
+		return {"ok": false, "error": "결정할 시정 현안이 없습니다"}
+	var d: Dictionary = CityCouncil.ISSUES[iss["id"]]
+	var idx := int(_num(args, "choice", -1.0))
+	var e := CityCouncil.resolve_issue(sim, idx)
+	if e != "":
+		return {"ok": false, "error": e}
+	return {"ok": true, "summary": "%s: %s" % [d["title"], d["choices"][idx]["label"]]}
 
 func _budget_pcts() -> Dictionary:
 	var o := {}

@@ -107,6 +107,8 @@ var _zones_dirty: bool = false
 var _busy: bool = true        # startup or a world rebuild in progress: simulation and input paused
 var _booting: bool = true
 var _load_gen: int = 0
+var _city_owned: bool = false   # false while the player only looks at an example city (then it is not autosaved)
+var _boot_sig: int = 0
 var _backup_file_dialog: FileDialog
 var _backup_dialog_mode: String = ""
 var sim_lab: SimLab
@@ -282,7 +284,7 @@ func _ready() -> void:
 	hud.sync_audio()
 	hud.ui_clicked.connect(func(): audio.play("click"))
 	undo.committed.connect(_on_action_sound)
-	sim.notify.connect(func(_t, k): if k == "error": audio.play("error"))
+	sim.notify.connect(func(_t, k): if k == "error" and not sim.quiet: audio.play("error"))
 	sim.milestone_reached.connect(func(idx):
 		audio.play("milestone")
 		if not _busy and not _booting:
@@ -325,7 +327,13 @@ func _ready() -> void:
 	hud.tutorial_quit.connect(func(): tutorial = null; hud.hide_tutorial(); renderer.clear_tutorial_beacon())
 	hud.tutorial_action.connect(_on_tutorial_action)
 	hud.tutorial_focus.connect(_on_tutorial_focus)
-	sim.scenario_finished.connect(func(won, text): hud.show_scenario_result(won, text))
+	sim.scenario_finished.connect(_on_scenario_finished)
+	sim.issue_raised.connect(func(_id): hud.council.on_issue_raised())
+	sim.issue_closed.connect(func(): _city_owned = true)
+	sim.mayor_dismissed.connect(func(): hud.refresh_telemetry(sim))
+	undo.committed.connect(func(_a = null, _b = null, _c = null): _city_owned = true)
+	hud.council.continue_requested.connect(_continue_game)
+	hud.council.closed_start.connect(func(): hud.refresh_telemetry(sim))
 	sim.zones_changed.connect(func(): if _map_mode: renderer.refresh_tiles(sim))
 	sim.zones_changed.connect(func(): _zones_dirty = true)   # refreshed once per frame in _process
 	sim.districts_changed.connect(func(): renderer.refresh_districts(sim))
@@ -359,7 +367,11 @@ func _ready() -> void:
 	_apply_lighting()
 	hud.refresh_telemetry(sim)
 	_booting = false
+	_mark_city(boot_extra.has("load") or boot_extra.has("scenario") or str(boot_extra.get("action", "")) in ["new", "tutorial"])
 	_after_boot(boot_extra)
+	# scripted runs (screenshots, --map=...) go straight into the city
+	if boot_extra.has("title") and (OS.get_cmdline_user_args().is_empty() or "--title" in OS.get_cmdline_user_args()):
+		hud.council.show_start()
 	await _end_loading(_load_gen)
 	print("STARTUP_MS terrain=%d total=%d (%s)" % [t_terrain - t_start, Time.get_ticks_msec() - t_start, GameVersion.display()])
 	_parse_cli_screenshot_args()
@@ -385,7 +397,7 @@ func _boot_world() -> Dictionary:
 		RealCities.build(sim)
 		return {"action": "real"}
 	sim.reset_and_build_demo()
-	return {}
+	return {"action": "demo"} if act == "demo" else {"title": true}
 
 func _after_boot(extra: Dictionary) -> void:
 	if extra.has("load"):
@@ -442,6 +454,7 @@ func _rebuild_real() -> void:
 	hud.reset_tools()
 	hud.show_inspector({})
 	RealCities.build(sim)
+	_mark_city(false)
 	_real_view()
 
 func _on_world_changed() -> void:
@@ -521,6 +534,38 @@ func _update_weather(delta: float) -> void:
 		_weather_t = 0.0
 		_apply_lighting()
 
+# Best results are kept per scenario (★ 1-3), outside the city saves
+func _on_scenario_finished(won: bool, text: String) -> void:
+	if won:
+		var id := str(sim.state["scenario"])
+		var ev := ScenarioRecords.evaluate(sim)
+		var better := ScenarioRecords.record(id, int(ev["stars"]), int(ev["days"]))
+		text += "\n\n%s%s\n%s" % [ScenarioRecords.stars_text(int(ev["stars"])), "  최고 기록!" if better else "", "\n".join(ev["lines"])]
+	hud.show_scenario_result(won, text)
+
+# Start screen: "이어하기" loads the newest save; if that fails the screen comes back
+func _continue_game(slot: String) -> void:
+	hud.council.hide_start()
+	if _load_slot(slot) != "":
+		hud.council.show_start()
+
+# Example cities the player only looked at must not overwrite the autosave of a real game
+func _autosave() -> void:
+	_autosave_t = 0.0
+	if _busy or sim == null or hud == null or hud.council.start_screen.visible:
+		return
+	if not _city_owned and _city_sig() == _boot_sig:
+		return
+	_save_slot(SaveSystem.AUTO, true)
+
+func _city_sig() -> int:
+	var s := sim.state
+	return hash([s["tax_res"], s["tax_com"], s["tax_ind"], s["tax_off"], s["policies"], s["budgets"], s["loans_taken"]])
+
+func _mark_city(owned: bool) -> void:
+	_city_owned = owned
+	_boot_sig = _city_sig()
+
 func _start_scenario(id: String) -> void:
 	if TerrainField.map_id != "default":
 		_switch_map("default", "scenario:" + id)
@@ -532,6 +577,8 @@ func _start_scenario(id: String) -> void:
 	hud.hide_tutorial()
 	renderer.clear_tutorial_beacon()
 	sim.start_scenario(id)
+	_mark_city(true)
+	_set_speed(1.0)
 	if CitySimulation.scenario_def(id)["base"] == "new":
 		cam.target = Vector3(TerrainField.WORLD_CENTER - 175.0, 24.0, TerrainField.WORLD_CENTER + 200.0)
 		cam.distance = 420.0
@@ -633,6 +680,8 @@ func _start_new_city() -> void:
 	hud.show_inspector({})
 	renderer.clear_tutorial_beacon()
 	sim.new_city()
+	_mark_city(true)
+	_set_speed(1.0)
 	cam.target = Vector3(TerrainField.WORLD_CENTER - 175.0, 24.0, TerrainField.WORLD_CENTER + 200.0)
 	cam.distance = 340.0
 	cam.pitch_deg = 40.0
@@ -645,6 +694,7 @@ func _start_demo() -> void:
 	hud.reset_tools()
 	hud.show_inspector({})
 	sim.reset_and_build_demo()
+	_mark_city(false)
 	cam.set_downtown_view()
 
 func _set_speed(m: float) -> void:
@@ -1108,7 +1158,7 @@ func _process(delta: float) -> void:
 		audio.update_ambience(cam.distance, float(sim.state["time_hours"]), clampf(float(sim.vehicles.size()) / 160.0, 0.0, 1.0), _speed_mult <= 0.0)
 	var near_r := clampf((cpos.y - TerrainField.sample_height(cpos.x, cpos.z)) * 2.0 + 350.0, 450.0, 1400.0)
 	sim.pose_near_r2 = near_r * near_r
-	sim.step_frame(delta, _speed_mult)
+	sim.step_frame(delta, 0.0 if hud.council.holds_time() else _speed_mult)
 	pt = _pmark("sim", pt)
 	renderer.sync_vehicles(sim)
 	pt = _pmark("vehicles", pt)
@@ -1216,8 +1266,7 @@ func _process(delta: float) -> void:
 	if _speed_mult > 0.0:
 		_autosave_t += delta
 		if _autosave_t >= AUTOSAVE_SECONDS:
-			_autosave_t = 0.0
-			_save_slot(SaveSystem.AUTO, true)
+			_autosave()
 
 	if _shot_frames_left > 0:
 		_shot_frames_left -= 1
@@ -1888,6 +1937,8 @@ func _update_road_hover() -> void:
 func _cancel_action() -> bool:
 	if hud.close_confirm():
 		return true
+	if hud.council.cancel():
+		return true
 	if _map_mode:
 		_set_map_mode(false)
 	elif _line_id >= 0:
@@ -1932,9 +1983,9 @@ func _notification(what: int) -> void:
 			_staged_retap_pending = false
 			_end_drag_action(false)
 			# Android may kill a backgrounded app without warning: keep the city safe
-			if not _busy and sim != null:
-				_save_slot(SaveSystem.AUTO, true)
-				_autosave_t = 0.0
+			_autosave()
+		NOTIFICATION_WM_CLOSE_REQUEST:
+			_autosave()   # closing the window must not lose the last minutes
 
 func _input(event: InputEvent) -> void:
 	# Finish any active drag stroke even if the finger/button is released over a HUD panel.
@@ -1950,7 +2001,7 @@ func _input(event: InputEvent) -> void:
 			_end_drag_action()
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _busy:
+	if _busy or hud.council.blocks_input():
 		return
 	if event is InputEventScreenTouch:
 		var st: InputEventScreenTouch = event
@@ -2751,7 +2802,7 @@ func _delete_save_slot(slot: String) -> void:
 	hud.refresh_save_slots()
 	hud.toast("저장 슬롯을 삭제했습니다 (%s)" % slot)
 
-func _load_slot(slot: String) -> void:
+func _load_slot(slot: String) -> String:
 	_set_map_mode(false)
 	_cancel_draw()
 	hud.reset_tools()
@@ -2760,10 +2811,11 @@ func _load_slot(slot: String) -> void:
 	var err := SaveSystem.load_into(sim, slot, extra)
 	if err.begins_with("MAP:"):
 		_switch_map(err.substr(4), "load:" + slot)
-		return
+		return ""
 	if err != "" and err != "OK_TERRAIN":
 		hud.toast(err)
-		return
+		return err
+	_mark_city(true)
 	if extra.has("cam"):
 		var c: Array = extra["cam"]
 		cam.target = Vector3(c[0], c[1], c[2])
@@ -2775,6 +2827,7 @@ func _load_slot(slot: String) -> void:
 	_set_speed(float(extra.get("speed", 1.0)))
 	_autosave_t = 0.0
 	hud.toast("불러오기 완료: %s%s" % [sim.state["city_name"], " (지형이 바뀐 이전 버전 세이브입니다)" if err == "OK_TERRAIN" else ""])
+	return ""
 
 func _ensure_backup_dialog() -> void:
 	if _backup_file_dialog != null:
@@ -3531,6 +3584,22 @@ func _parse_cli_screenshot_args() -> void:
 				sim.set_policy("transit_free", true)
 				sim.set_policy("birth", true)
 				hud.toggle_policy_panel()
+			"--preset=issue":
+				CityCouncil.raise_issue(sim, "outage")
+				hud.council.open_issue()
+			"--preset=petitions":
+				sim.state["petitions"] = [{"id": "park", "seq": 1, "target": 6.0, "days_left": 9, "reward": 18000}, {"id": "health", "seq": 2, "target": 15.0, "days_left": 11, "reward": 18000}]
+				CityCouncil.raise_issue(sim, "strike")
+				sim.state["fiscal_stage"] = 1
+				sim.state["fiscal_days"] = 6
+				hud.refresh_telemetry(sim)
+			"--preset=fired":
+				sim.state["treasury"] = -182000
+				sim.state["dismissed"] = true
+				hud.refresh_telemetry(sim)
+			"--preset=result":
+				sim.start_scenario("birth")
+				_on_scenario_finished(true, "모든 목표를 달성했습니다! (20일 소요)")
 			"--preset=scenario":
 				_start_scenario("monsoon")
 				for i in range(int(CitySimulation.DAY_SECONDS) * 2):

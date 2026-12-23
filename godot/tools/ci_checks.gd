@@ -2,12 +2,18 @@ extends SceneTree
 # Headless regression checks run by CI (.github/workflows/test-godot.yml) and locally:
 #   godot --headless --path godot --editor --quit        (builds the class cache once)
 #   godot --headless --path godot -s res://tools/ci_checks.gd
+# Some sections only (they are independent, so they can run side by side): ... ci_checks.gd -- only=council,bank
 # Prints PASS/FAIL per check and exits with code 1 when anything fails.
 
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 81
+const EXPECTED_CHECKS := 121
+const SECTIONS := ["demo_city", "bank", "council", "districts_and_hanok", "utility_lines",
+	"fire_dispatch", "traffic", "commute", "dust_scenario", "save_roundtrip",
+	"backup_and_restore", "stage1_controls", "audio_synth", "mobile_large_city", "stage3_diagnostics_and_transit",
+	"road_craft_and_ux", "stage4_landscape_and_variety", "signs_and_city_scale", "city_simulator_lab", "ai_tools",
+	"uiwang_map", "newyork_map", "seoul_map"]
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -23,29 +29,14 @@ func run_days(sim: CitySimulation, days: float) -> void:
 
 func _init() -> void:
 	var t0 := Time.get_ticks_msec()
-	demo_city()
-	bank()
-	districts_and_hanok()
-	utility_lines()
-	fire_dispatch()
-	traffic()
-	commute()
-	dust_scenario()
-	save_roundtrip()
-	backup_and_restore()
-	stage1_controls()
-	audio_synth()
-	mobile_large_city()
-	stage3_diagnostics_and_transit()
-	road_craft_and_ux()
-	stage4_landscape_and_variety()
-	signs_and_city_scale()
-	city_simulator_lab()
-	ai_tools()
-	uiwang_map()
-	newyork_map()
-	seoul_map()
-	if passes + failures.size() < EXPECTED_CHECKS:
+	var only := PackedStringArray()
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("only="):
+			only = a.substr(5).split(",")
+	for section in SECTIONS:
+		if only.is_empty() or section in only:
+			call(section)
+	if only.is_empty() and passes + failures.size() < EXPECTED_CHECKS:
 		failures.append("missing %d checks (script error?)" % (EXPECTED_CHECKS - passes - failures.size()))
 	print("CI %d passed, %d failed (%d s)" % [passes, failures.size(), (Time.get_ticks_msec() - t0) / 1000])
 	if not failures.is_empty():
@@ -77,6 +68,177 @@ func bank() -> void:
 	b.state["treasury"] = -50000
 	run_days(b, 12)
 	check("bank.credit_drops", b.credit_grade() != "AA" and b.credit_grade() != "AAA", b.credit_grade())
+
+# City council: running costs, fiscal crisis, issues, petitions, records, start screen
+func council() -> void:
+	var per := func(p: int) -> float: return float(CityCouncil.admin_cost(p)) / float(p)
+	check("council.admin_curve", CityCouncil.admin_cost(700) == 0 and per.call(3000) < per.call(15000) and per.call(1000000) < per.call(40000),
+		"%.2f %.2f %.2f %.2f" % [per.call(3000), per.call(15000), per.call(40000), per.call(1000000)])
+	check("council.contract_phases_in", CityCouncil.contract_cost(3000, 5000.0, 10) == 0 and CityCouncil.contract_cost(3000, 5000.0, 30) > 0
+		and CityCouncil.contract_cost(3000, 5000.0, 60) > CityCouncil.contract_cost(3000, 5000.0, 30))
+	check("council.dark_city_earns_little", CityCouncil.service_yield({"has_power": false, "has_water": false}) < 0.1 and CityCouncil.service_yield({"has_power": true, "has_water": true}) == 1.0)
+	# fiscal ladder: red ink -> bailout offer -> dismissal; the city then waits for the player
+	var b := CitySimulation.new()
+	b.new_city()
+	b.state["treasury"] = -50000
+	var fired := [0]
+	b.mayor_dismissed.connect(func(): fired[0] += 1)
+	run_days(b, 2)
+	var s1 := int(b.state["fiscal_stage"])
+	run_days(b, 7)
+	var offered: bool = str((b.state["issue"] as Dictionary).get("id", "")) == "bailout"
+	run_days(b, 13)
+	var d0 := int(b.state["day"])
+	run_days(b, 2)
+	check("council.fiscal_ladder", s1 == 1 and offered and bool(b.state["dismissed"]) and fired[0] == 1 and int(b.state["day"]) == d0,
+		"stage=%d offer=%s dismissed=%s" % [s1, offered, b.state["dismissed"]])
+	CityCouncil.reinstate(b)
+	run_days(b, 2)
+	check("council.reinstate", not bool(b.state["dismissed"]) and int(b.state["treasury"]) > 0 and int(b.state["day"]) == d0 + 2 and b.credit_grade() == CitySimulation.CREDIT_GRADES[-1])
+	var bl := CitySimulation.new()
+	bl.new_city()
+	bl.state["treasury"] = -30000
+	CityCouncil.raise_issue(bl, "bailout")
+	var amt := CityCouncil.bailout_amount(bl)
+	var berr := CityCouncil.resolve_issue(bl, 0)
+	check("council.bailout", berr == "" and int(bl.state["treasury"]) == amt - 30000 and int(bl.state["treasury"]) > 0
+		and not bl.active_loan("bailout").is_empty() and int(bl.state["upkeep_loans"]) > 0 and bl.payoff_amount("bailout") <= int(amt * 1.02), "₩%d payoff ₩%d" % [amt, bl.payoff_amount("bailout")])
+	# issues
+	var sim := demo()
+	run_days(sim, 1)
+	sim.state["treasury"] = 500000
+	CityCouncil.raise_issue(sim, "outage")
+	var bid := int(sim.state["outage_bid"])
+	var prod0 := float(sim.state["power_prod"])
+	sim.run_tick(0.0)
+	var prod1 := float(sim.state["power_prod"])
+	sim.state["treasury"] = 10
+	var poor := CityCouncil.resolve_issue(sim, 0)
+	sim.state["treasury"] = 500000
+	var cost := CityCouncil.cost_of(sim, CityCouncil.ISSUES["outage"]["choices"][0])
+	var rich := CityCouncil.resolve_issue(sim, 0)
+	check("council.issue_outage", bid >= 0 and prod1 < prod0 and poor != "" and rich == "" and int(sim.state["outage_bid"]) == -1
+		and int(sim.state["treasury"]) == 500000 - cost and float(sim.state["power_prod"]) == prod0 and cost > 0, "%.0f -> %.0f MW ₩%d" % [prod0, prod1, cost])
+	CityCouncil.raise_issue(sim, "road")
+	var sid := int(sim.state["closed_road_sid"])
+	var closed0 := sim.roads.is_segment_closed(sid)
+	var again := CitySimulation.new()
+	again.load_dict(JSON.parse_string(JSON.stringify(sim.to_dict())))
+	var kept: bool = again.roads.is_segment_closed(sid) and str(again.state["issue"]["id"]) == "road" and again.state["issue"]["pos"] is Vector3
+	run_days(again, 4)   # nobody decides: the free option happens by itself
+	var auto_done: bool = (again.state["issue"] as Dictionary).get("id", "") != "road" and again.roads.is_segment_closed(sid)
+	run_days(again, 7)
+	check("council.issue_road_save_timeout", closed0 and kept and auto_done and not again.roads.is_segment_closed(sid),
+		"closed=%s kept=%s auto=%s" % [closed0, kept, auto_done])
+	CityCouncil.resolve_issue(sim, 0)
+	var bad := ""
+	for id in CityCouncil.ISSUES.keys():
+		for i in range((CityCouncil.ISSUES[id]["choices"] as Array).size()):
+			sim.state["treasury"] = 900000
+			sim.state["loans"] = []
+			CityCouncil.raise_issue(sim, id)
+			var e := CityCouncil.resolve_issue(sim, i)
+			if e != "" or not (sim.state["issue"] as Dictionary).is_empty():
+				bad += " %s/%d %s" % [id, i, e]
+	check("council.issue_options", bad == "", "%d issues%s" % [CityCouncil.ISSUES.size(), bad])
+	var n_mods := (sim.state["mods"] as Array).size()
+	for i in range(30):
+		CityCouncil._tick_mods(sim)
+	check("council.effects_expire", n_mods > 5 and (sim.state["mods"] as Array).is_empty(), "%d effects" % n_mods)
+	# the what-if fast-forward has nobody to decide: no issues, no dismissal
+	var wi := demo()
+	wi.state["treasury"] = -900000
+	for i in range(30):
+		wi.step_macro_day(1)
+	check("council.what_if_is_neutral", (wi.state["issue"] as Dictionary).is_empty() and not bool(wi.state["dismissed"]) and (wi.state["petitions"] as Array).is_empty())
+	# petitions
+	var pt := demo()
+	run_days(pt, 1)
+	pt.state["petitions"] = [{"id": "grow", "seq": 1, "target": 10.0, "days_left": 5, "reward": 5000}, {"id": "park", "seq": 2, "target": 999.0, "days_left": 1, "reward": 5000}]
+	var m0 := int(pt.state["treasury"])
+	CityCouncil._petition_day(pt)
+	check("council.petition_reward_and_expiry", int(pt.state["treasury"]) == m0 + 5000 and int(pt.state["petitions_done"]) == 1 and (pt.state["petitions"] as Array).size() <= 1)
+	run_days(pt, 8)
+	var texts: Array = (pt.state["petitions"] as Array).map(func(p): return CityCouncil.petition_text(p))
+	check("council.petitions_arrive", int(pt.state["petition_seq"]) > 0 and texts.all(func(t): return not str(t).contains("%s")), str(texts))
+	# ageing public buildings and renovation
+	pt.state["treasury"] = 900000
+	pt.state["day"] = int(pt.state["day"]) + 200
+	pt.run_tick(0.0)
+	var age0 := int(pt.state["upkeep_aging"])
+	var rerr := CityCouncil.renovate_all(pt)
+	check("council.renovation", age0 > 1000 and rerr == "" and int(pt.state["upkeep_aging"]) == 0, "₩%d/일" % age0)
+	# scenario stars and records
+	var rp := "user://ci_records.cfg"
+	DirAccess.remove_absolute(rp)
+	var sc := CitySimulation.new()
+	sc.start_scenario("birth")
+	sc.state["day"] = int(sc.state["day"]) + 10
+	sc.state["happiness"] = 0.7
+	var fast := ScenarioRecords.evaluate(sc)
+	sc.state["day"] = int(sc.state["day"]) + 20
+	sc.state["happiness"] = 0.4
+	var slow := ScenarioRecords.evaluate(sc)
+	var first := ScenarioRecords.record("birth", 2, 20, rp)
+	var worse := ScenarioRecords.record("birth", 1, 5, rp)
+	var better := ScenarioRecords.record("birth", 2, 12, rp)
+	var rec := ScenarioRecords.best("birth", rp)
+	check("council.scenario_records", int(fast["stars"]) == 3 and int(slow["stars"]) == 1 and first and not worse and better
+		and int(rec["stars"]) == 2 and int(rec["days"]) == 12 and int(rec["wins"]) == 3, "%s %s %s" % [fast["stars"], slow["stars"], rec])
+	DirAccess.remove_absolute(rp)
+	# HUD: preset cities are generated silently, issue dialog, start screen, dismissal dialog
+	var hs := CitySimulation.new()
+	var hud := SkylinesHUD.new()
+	hud.setup(hs)
+	hs.reset_and_build_demo()
+	check("hud.demo_builds_quietly", hud._toast_box.get_child_count() == 0 and not hs.quiet, "%d toasts" % hud._toast_box.get_child_count())
+	hs.state["treasury"] = 500000
+	CityCouncil.raise_issue(hs, "festival")
+	hud.council.on_issue_raised()
+	var opened: bool = hud.council.issue_modal.visible and hud.council.holds_time() and not hud.council.blocks_input()
+	hud.council.cancel()
+	hud.refresh_telemetry(hs)
+	var badge: bool = hud.council.issue_badge.visible and not hud.council.holds_time()
+	hud.council.open_issue()
+	hud.council._issue_btns[0].pressed.emit()
+	check("hud.issue_dialog", opened and badge and (hs.state["issue"] as Dictionary).is_empty() and not hud.council.issue_modal.visible and not hud.council.issue_badge.visible,
+		"open=%s badge=%s" % [opened, badge])
+	hs.state["fiscal_stage"] = 3
+	hs.state["dismissed"] = true
+	hud.refresh_telemetry(hs)
+	var fm: bool = hud.council.fired_modal.visible and hud.council.blocks_input()
+	hud.council._open_menu(1)
+	var fm2: bool = not hud.council.fired_modal.visible and hud._menu_panel.visible
+	hud.close_panels()
+	CityCouncil.reinstate(hs)
+	hud.refresh_telemetry(hs)
+	check("hud.dismissal_dialog", fm and fm2 and not hud.council.fired_modal.visible)
+	var slot_path := SaveSystem.path_for("slot3")
+	var own_save := FileAccess.get_file_as_bytes(slot_path)   # a developer's own save is put back afterwards
+	SaveSystem.save(hs, "slot3")
+	var newest := SaveSystem.latest()
+	hud.council.show_start()
+	var picked := [""]
+	hud.council.continue_requested.connect(func(slot): picked[0] = slot)
+	hud.council._continue_btn.pressed.emit()
+	var blocks: bool = hud.council.blocks_input() and hud.is_pointer_over_ui(Vector2(5, 5))
+	hud.council.hide_start()
+	check("hud.start_screen_continue", str(newest.get("slot", "")) == "slot3" and picked[0] == "slot3" and blocks and not hud.council.holds_time()
+		and not FileAccess.file_exists(SaveSystem.path_for("slot3") + ".tmp"), str(newest.get("slot", "")))
+	SaveSystem.delete("slot3")
+	if not own_save.is_empty():
+		FileAccess.open(slot_path, FileAccess.WRITE).store_buffer(own_save)
+	hud.free()
+	# the assistant sees the open issue and can decide it
+	var ai_sim := CitySimulation.new()
+	var ai := CityAITools.new(ai_sim, null)
+	ai_sim.state["treasury"] = 500000
+	CityCouncil.raise_issue(ai_sim, "strike")
+	var hall: Dictionary = ai.execute("get_city_status", {}).get("city_hall", {})
+	var ai_bad := ai.execute("decide_issue", {"choice": 9})
+	var ai_ok := ai.execute("decide_issue", {"choice": 1})
+	check("council.ai_decides_issue", hall.has("issue") and not bool(ai_bad["ok"]) and bool(ai_ok["ok"]) and (ai_sim.state["issue"] as Dictionary).is_empty()
+		and int(ai_sim.state["treasury"]) < 500000 and not bool(ai.execute("decide_issue", {"choice": 0})["ok"]), str(ai_ok))
 
 func districts_and_hanok() -> void:
 	var sim := demo()
@@ -378,6 +540,18 @@ func audio_synth() -> void:
 		if w.loop_mode != AudioStreamWAV.LOOP_FORWARD or w.loop_end != cnt or peak < 0.02 or jump > step + 0.02:
 			seam = false
 		info += " %s(peak %.2f seam %.3f)" % [n, peak, jump]
+	var mus_ok := true
+	var mus_info := ""
+	for n in GameAudio.MUS_NAMES:
+		var w := GameAudio.make_music(n)
+		var cnt := w.data.size() / 2
+		var peak := 0.0
+		for i in range(0, cnt, 5):
+			peak = maxf(peak, absf(_pcm(w, i)))
+		var jump := absf(_pcm(w, 0) - _pcm(w, cnt - 1))
+		mus_ok = mus_ok and w.loop_mode == AudioStreamWAV.LOOP_FORWARD and cnt == 32 * GameAudio.MUS_RATE and peak > 0.2 and peak < 0.95 and jump < 0.1
+		mus_info += " %s(peak %.2f seam %.3f)" % [n, peak, jump]
+	check("audio.music_loops", mus_ok, mus_info)
 	check("audio.ambience_loops", seam, "%s · synth %d+%d ms" % [info, t1 - t0, Time.get_ticks_msec() - t1])
 	var close_day := GameAudio.ambience_mix(120.0, 13.0, 0.8, false)
 	var far_day := GameAudio.ambience_mix(3000.0, 13.0, 0.8, false)

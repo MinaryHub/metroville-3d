@@ -13,6 +13,10 @@ signal milestone_reached(idx: int)
 signal scenario_finished(won: bool, text: String)
 signal districts_changed
 signal landscape_changed
+signal issue_raised(id: String)
+signal issue_closed
+signal petitions_changed
+signal mayor_dismissed
 
 const DAY_SECONDS: float = 40.0
 const TICK: float = 1.0
@@ -29,9 +33,11 @@ const START_MONEY: int = 60000
 
 # Tax pressure: 0 at 9 %, mild up to 12 %, steep above (negative = bonus for low taxes)
 static func tax_pressure(t: float) -> float:
-	if t <= 0.12:
+	if t <= 0.09:
 		return (t - 0.09) * 3.0
-	return 0.09 + (t - 0.12) * 6.5
+	if t <= 0.12:
+		return (t - 0.09) * 4.0
+	return 0.12 + (t - 0.12) * 6.5
 
 # svc: coverage service key, radius: coverage radius (m), ms: milestone needed
 const BUILDING_SPECS := {
@@ -222,6 +228,7 @@ var sig_clock: float = 0.0          # drives the traffic-signal phases
 var _sig_q: Dictionary = {}         # approach key -> [stopped cars, red-phase serial]
 var signal_waits: int = 0           # cars currently waiting at red lights
 signal utility_changed
+var quiet: bool = false   # true while a preset city is being generated: its notices are not for the player
 var district_stats: Dictionary = {}   # district id -> {pop, jobs, buildings, happy, lv}
 # Vehicle poses (lane position + heading) are exact every frame near pose_focus (the camera); farther away
 # they refresh every 4th frame and the renderer's smoothing hides it. INF radius = always exact (tests/headless).
@@ -362,6 +369,7 @@ func _reset_state() -> void:
 		"event_building_id": -1,
 		"event_text": ""
 	}
+	CityCouncil.init_state(state)
 
 func _h(x: float, z: float) -> Vector3:
 	return Vector3(x, TerrainField.sample_height(x, z) + 0.22, z)
@@ -476,6 +484,7 @@ func new_city() -> void:
 	state["city_name"] = "새빛시"
 	state["treasury"] = START_MONEY
 	state["time_hours"] = 8.0
+	state["founded"] = 9
 	state["day"] = 9   # 1 March: the new city starts with the school year
 	var hw := _build_regional_highway()
 	var cx: float = TerrainField.WORLD_CENTER
@@ -494,6 +503,7 @@ func new_city() -> void:
 
 func reset_and_build_demo() -> void:
 	rng.seed = 2026
+	quiet = true
 	_clear_all()
 	_reset_state()
 	state["mode"] = "demo"
@@ -672,6 +682,7 @@ func reset_and_build_demo() -> void:
 	_update_milestones(true)
 	_spawn_initial_vehicles(90)
 	push_news("#%s 도심이 활기를 띠고 있습니다. 클릭하면 랜드마크로 이동합니다." % state["city_name"], buildings[0]["pos"] if buildings.size() > 0 else Vector3(cx, 24, cz), buildings[0]["id"] if buildings.size() > 0 else -1, "info")
+	quiet = false
 	world_changed.emit()
 
 # Demo showcase: an apartment complex, subway line 1 through downtown and two bus routes
@@ -820,7 +831,7 @@ func payoff_amount(id: String) -> int:
 	var ln := active_loan(id)
 	if ln.is_empty():
 		return 0
-	var principal_left := float(ln["amount"]) * float(ln["left"]) / float(maxi(1, int(loan_def(id).get("days", 1))))
+	var principal_left := float(ln["amount"]) * float(ln["left"]) / float(maxi(1, int(ln.get("days", loan_def(id).get("days", 1)))))
 	return int(ceil(principal_left * 1.01))
 
 func repay_loan(id: String) -> String:
@@ -2126,6 +2137,8 @@ func load_dict(d: Dictionary) -> void:
 	if d.has("rng_state"):
 		rng.state = int(d["rng_state"])
 	_day_acc = float(d.get("day_acc", 0.0))
+	if int(state["closed_road_days"]) > 0:
+		roads.set_segment_closed(int(state["closed_road_sid"]), true)
 	if pre_env:
 		# Cities saved before v1.3 get two months to build garbage & sewage facilities
 		state["env_grace"] = int(state["day"]) + 2 * DAYS_PER_MONTH
@@ -2569,6 +2582,8 @@ func start_scenario(id: String) -> void:
 	if sc.has("month"):
 		var base := (int(state["day"]) - 1) / DAYS_PER_YEAR * DAYS_PER_YEAR
 		state["day"] = base + (int(sc["month"]) - 1) * DAYS_PER_MONTH + 1
+		if sc["base"] == "new":
+			state["founded"] = int(state["day"])
 	if sc.has("money"):
 		state["treasury"] = int(sc["money"])
 	if sc.get("setup", "") == "old":
@@ -2829,6 +2844,15 @@ func season_factors() -> Vector4:
 	var dormant := maxf(smoothstep(10.8, 11.5, m), 1.0 - smoothstep(2.2, 3.0, m))
 	return Vector4(blossom, autumn, clampf(float(state["snow"]), 0.0, 1.0), dormant)
 
+# Reopen the road closed by a sinkhole or a stress test
+func reopen_road() -> void:
+	var sid: int = int(state["closed_road_sid"])
+	if sid >= 0:
+		roads.set_segment_closed(sid, false)
+	state["closed_road_sid"] = -1
+	state["closed_road_days"] = 0
+	roads_changed.emit()
+
 func _on_new_day() -> void:
 	var m := month()
 	_bank_day()
@@ -3045,7 +3069,7 @@ func _update_environment(tick_dt: float) -> void:
 	var local := minf(float(state["goods_prod"]) * 0.025, 18.0) * (0.6 if policy("dust") else 1.0) + (1.0 - float(state["traffic_flow"])) * 14.0 + minf(float(state["population"]) / 12000.0 * 2.5, 9.0) \
 		- float(state["transit_share"]) * 4.0
 	var target: float = float(PM_BASE[m]) + maxf(0.0, local) * (0.6 if policy("dust") else 1.0) + float(state["pm_event"]) * (0.5 if policy("dust") else 1.0) \
-		- (4.0 if policy("greenbelt") else 0.0)
+		- (4.0 if policy("greenbelt") else 0.0) + CityCouncil.mod(self, "pm")
 	state["pm25"] = lerpf(float(state["pm25"]), target, 0.12 if tick_dt > 0.0 else 1.0)
 	_flood_tick(tick_dt)
 
@@ -3380,7 +3404,7 @@ func _curve_owned(p0: Vector3, p3: Vector3, curve_mid) -> bool:
 # ---------------------------------------------------------------------------
 func step_frame(delta: float, speed_mult: float) -> void:
 	var dt: float = delta * maxf(0.0, speed_mult)
-	if dt <= 0.0:
+	if dt <= 0.0 or bool(state["dismissed"]):
 		return
 	state["time_hours"] = fmod(state["time_hours"] + dt * 24.0 / DAY_SECONDS, 24.0)
 	_day_acc += dt
@@ -3396,6 +3420,7 @@ func step_frame(delta: float, speed_mult: float) -> void:
 		if mh.size() > 40: mh.pop_front()
 		_on_new_day()
 		_tick_shocks_day()
+		CityCouncil.on_day(self, true)
 	sig_clock += dt
 	_update_vehicles(dt)
 	fleet.update(self, dt)
@@ -3430,6 +3455,7 @@ func step_macro_day(ticks_per_day: int = 2, refresh_maps: bool = false) -> void:
 	if mh.size() > 40: mh.pop_front()
 	_on_new_day()
 	_tick_shocks_day()
+	CityCouncil.on_day(self, false)
 	if refresh_maps and _maps_dirty:
 		_recompute_maps()
 		_maps_tick = _tick_count
@@ -3589,8 +3615,11 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var school_sum := 0.0
 
 	var acc := {"pop": 0, "jobs": 0, "com_jobs": 0, "ind_jobs": 0, "off_jobs": 0, "ind_goods": 0.0, "com_demand": 0.0,
-		"r_base": 0.0, "c_base": 0.0, "i_base": 0.0, "o_base": 0.0, "happy_sum": 0.0, "happy_n": 0, "lv_sum": 0.0, "lv_n": 0, "transit_pop": 0.0}
+		"r_base": 0.0, "c_base": 0.0, "i_base": 0.0, "o_base": 0.0, "happy_sum": 0.0, "happy_n": 0, "lv_sum": 0.0, "lv_n": 0, "transit_pop": 0.0,
+		"u_fire": 0, "u_health": 0, "u_police": 0}
 	var svc_upkeep_f := 0.0
+	var aging_f := 0.0
+	var mod_happy := CityCouncil.mod(self, "happy") - (0.03 if int(state["fiscal_stage"]) > 0 else 0.0)
 	var bmul := {"": 1.0}
 	for k in BUDGET_KEYS:
 		bmul[k] = budget(k)
@@ -3619,7 +3648,10 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	for b in buildings:
 		var btype: String = b["type"]
 		var sp: Dictionary = BUILDING_SPECS[btype]
-		svc_upkeep_f += float(type_upkeep[btype])
+		var up_f: float = type_upkeep[btype]
+		svc_upkeep_f += up_f
+		if up_f > 0.0 and not b["zoned"] and not b.get("decor", false):
+			aging_f += up_f * CityCouncil.aging_factor(b, day_now)
 		if b["status"] == "active":
 			if btype == "cargo_terminal":
 				terminals += 1
@@ -3757,7 +3789,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		var fire_cov := minf(sample_map("fire", b["pos"]), 1.0)
 		var health_cov := minf(sample_map("health", b["pos"]), 1.0)
 		var police_cov := minf(sample_map("police", b["pos"]), 1.0)
-		var happy := 0.50 + 0.10 * health_cov + 0.09 * police_cov + 0.08 * fire_cov + 0.12 * minf(sample_map("park", b["pos"]), 1.0)
+		b["_uc"] = (1 if fire_cov < 0.15 else 0) | (2 if health_cov < 0.15 else 0) | (4 if police_cov < 0.15 else 0)
+		var happy := 0.50 + mod_happy + 0.10 * health_cov + 0.09 * police_cov + 0.08 * fire_cov + 0.12 * minf(sample_map("park", b["pos"]), 1.0)
 		var city_pop: int = state["population"]
 		# Missing basic services hurt once the town grows
 		if city_pop > 1500 and police_cov < 0.15: happy -= 0.08
@@ -3904,6 +3937,15 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		_remove_building(bid, true)
 
 	var svc_upkeep := int(round(svc_upkeep_f))
+	var all_f := maxf(1.0, float(pop + int(acc["com_jobs"]) + int(acc["off_jobs"]) + int(acc["ind_jobs"])))
+	state["unc_fire"] = float(acc["u_fire"]) / all_f
+	state["unc_health"] = float(acc["u_health"]) / maxf(1.0, float(pop))
+	state["unc_police"] = float(acc["u_police"]) / all_f
+	state["upkeep_aging"] = int(round(aging_f))
+	state["upkeep_admin"] = CityCouncil.admin_cost(pop)
+	state["upkeep_contract"] = CityCouncil.contract_cost(pop, float(int(acc["u_fire"]) + int(acc["u_health"]) + int(acc["u_police"])), day_now - int(state["founded"]))
+	state["upkeep_extra"] = int(CityCouncil.mod(self, "cost"))
+	state["income_extra"] = int(CityCouncil.mod(self, "income"))
 	# Road upkeep (cached until road network changes)
 	var rsig := Vector2i(roads.segments.size(), roads._next_seg_id)
 	if rsig != _road_upkeep_sig or tick_dt == 0.0:
@@ -3939,7 +3981,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	var import_cost := int(state["goods_import"] * IMPORT_COST * import_disc)
 	var trade_mul: float = float(act_ev.get("trade_mul", 1.0)) if not act_ev.is_empty() else 1.0
 	var hub_export_k: float = 1.0 + float(seaports) * 0.65 + float(cargo_rails) * 0.40 + float(airports) * 0.55 + float(terminals) * 0.20
-	var export_rev := float(state["goods_export"]) * 12.0 * hub_export_k
+	var export_rev := float(state["goods_export"]) * 8.0 * hub_export_k
 	var hub_handling_rev := (float(seaports) * 950.0 + float(cargo_rails) * 620.0 + float(airports) * 1150.0) * (0.45 + 0.55 * clampf(float(pop) / 18000.0, 0.2, 1.6))
 	state["income_trade"] = int(round((export_rev + hub_handling_rev) * trade_mul))
 
@@ -3998,6 +4040,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 		share = minf(0.78, share + 0.05)
 	if not act_ev.is_empty() and share > 0.0:
 		share = minf(0.82, share + float(act_ev.get("transit_boost", 0.0)))
+	share *= clampf(1.0 + CityCouncil.mod(self, "transit"), 0.0, 1.0)   # bus strike
 	var riders := int(float(emp) * share * 2.0 + float(pop - workforce) * share * 0.6)
 	state["transit_share"] = share
 	state["transit_riders"] = riders
@@ -4018,7 +4061,7 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	state["income_ind"] = inc_i
 	state["income_off"] = inc_o
 	state["income_tourism"] = _tourism_income()
-	state["daily_income"] = inc_r + inc_c + inc_i + inc_o + int(state["income_transit"]) + int(state["income_tourism"]) + int(state["income_trade"]) + toll_rev
+	state["daily_income"] = inc_r + inc_c + inc_i + inc_o + int(state["income_transit"]) + int(state["income_tourism"]) + int(state["income_trade"]) + toll_rev + int(state["income_extra"])
 	state["upkeep_roads"] = road_upkeep
 	state["upkeep_services"] = svc_upkeep
 	state["upkeep_import"] = import_cost
@@ -4033,7 +4076,8 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	for ln in state["loans"]:
 		loan_up += int(ln["daily"])
 	state["upkeep_loans"] = loan_up
-	state["daily_upkeep"] = road_upkeep + svc_upkeep + import_cost + int(state["upkeep_transit"]) + pol_up + loan_up
+	state["daily_upkeep"] = road_upkeep + svc_upkeep + import_cost + int(state["upkeep_transit"]) + pol_up + loan_up \
+		+ int(state["upkeep_admin"]) + int(state["upkeep_contract"]) + int(state["upkeep_aging"]) + int(state["upkeep_extra"])
 	state["daily_net"] = state["daily_income"] - state["daily_upkeep"]
 	# Composite City Resilience Score (0..100): infrastructure headroom + climate/UHI + traffic + fiscal balance
 	var pow_m := clampf(p_prod / maxf(1.0, p_use) - 0.85, 0.0, 0.45) / 0.45 if p_use > 0.01 else 1.0
@@ -4108,6 +4152,9 @@ func run_tick(tick_dt: float = 0.0) -> void:
 	do_ += boost_o
 	dc += boost_c
 	di += boost_i
+	dr += CityCouncil.mod(self, "dem_r")
+	dc += CityCouncil.mod(self, "dem_c")
+	di += CityCouncil.mod(self, "dem_i")
 	if not is_zone_unlocked(ZoneGrid.Zone.OFFICE):
 		di += do_ * 0.5
 	state["demand_r"] = clampf(dr, 0.0, 1.0)
@@ -4322,6 +4369,14 @@ func _acc_building(b: Dictionary, acc: Dictionary) -> void:
 	acc["pop"] += b["residents"]
 	acc["jobs"] += b["jobs"]
 	var lvf := 1.0 + 0.35 * float(b["level"] - 1)
+	# dark or dry buildings pay little tax and produce little
+	if not b["has_power"] or not b["has_water"]:
+		lvf *= CityCouncil.service_yield(b)
+	var uc := int(b.get("_uc", 0))
+	if uc != 0:
+		if uc & 1: acc["u_fire"] += b["residents"] + b["jobs"]
+		if uc & 2: acc["u_health"] += b["residents"]
+		if uc & 4: acc["u_police"] += b["residents"] + b["jobs"]
 	match cat_of(b["type"]):
 		"res":
 			acc["r_base"] += b["residents"] * lvf

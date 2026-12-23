@@ -1,10 +1,11 @@
 class_name GameAudio
 extends Node
 
-# 소리 (효과음 · 환경음). Every sound is synthesized at start-up into small 16-bit PCM buffers — no audio files
+# 소리 (배경음악 · 효과음 · 환경음). Every sound is synthesized at start-up into small 16-bit PCM buffers — no audio files
 # in the repository and nothing to license. Effects play on the "SFX" bus through a small player pool; four
 # looping ambience beds (도시 소음 · 바람 · 새소리 · 풀벌레) on the "Ambience" bus are mixed every frame from the
-# camera height, the time of day and how busy the streets are. Volumes and mute live in user://settings.cfg.
+# camera height, the time of day and how busy the streets are. Two calm music loops (낮 · 밤) on the "Music" bus
+# cross-fade with the time of day. Volumes and mute live in user://settings.cfg.
 
 const RATE := 22050
 const AMB_RATE := 16000
@@ -13,10 +14,19 @@ const POOL := 8
 const CFG_PATH := "user://settings.cfg"
 const SFX_NAMES := ["click", "build", "bulldoze", "zone", "error", "milestone", "coin", "undo"]
 const AMB_NAMES := ["traffic", "wind", "birds", "crickets"]
+const MUS_NAMES := ["day", "night"]
+const MUS_RATE := 8000
+const MUS_BAR := 4.0               # seconds per chord
+# chord progressions (MIDI notes: bass first) and the notes of the sparse melody
+const MUS_CHORDS := {
+	"day": [[41, 60, 64, 69], [43, 59, 62, 67], [40, 59, 62, 67], [45, 60, 64, 67], [41, 60, 65, 69], [43, 60, 62, 67], [36, 59, 64, 67], [36, 60, 64, 67]],
+	"night": [[45, 57, 60, 64], [41, 57, 60, 65], [36, 55, 60, 64], [43, 55, 59, 62], [45, 57, 60, 64], [38, 57, 60, 65], [40, 55, 59, 64], [40, 56, 59, 62]]
+}
+const MUS_SCALE := {"day": [72, 74, 76, 79, 81, 84], "night": [69, 72, 74, 76, 79]}
 # minimum seconds between two plays of the same effect (drag tools fire every frame)
 const MIN_GAP := {"click": 0.04, "zone": 0.11, "bulldoze": 0.16, "build": 0.08, "error": 0.35, "coin": 0.2}
 
-var vol := {"master": 0.8, "sfx": 0.8, "ambience": 0.6}
+var vol := {"master": 0.8, "sfx": 0.8, "ambience": 0.6, "music": 0.35}
 var muted := false
 var enabled := true
 var cfg_path := CFG_PATH
@@ -30,6 +40,12 @@ var _amb_target: Dictionary = {}
 var _last: Dictionary = {}
 var _amb_task := -1
 var _amb_streams: Dictionary = {}
+var _mus: Dictionary = {}          # name -> AudioStreamPlayer
+var _mus_level: Dictionary = {}
+var _night := 0.0
+var _mus_task := -1
+static var _mus_cache: Dictionary = {}    # kept when a map switch reloads the scene
+static var _abort := false                # the game is closing: stop synthesizing
 
 func _ready() -> void:
 	# Headless runs (CI, screenshots) have no audio device: skip synthesis entirely
@@ -46,13 +62,27 @@ func _ready() -> void:
 		add_child(p)
 		_pool.append(p)
 	# the 4-second ambience loops take a moment to synthesize: build them off the main thread
+	_abort = false
 	_amb_task = WorkerThreadPool.add_task(_build_ambience_streams, false, "ambience synth")
+	_mus_task = WorkerThreadPool.add_task(_build_music, false, "music synth")
 	apply_volumes()
 
 func _exit_tree() -> void:
+	_abort = true
+	if _mus_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_mus_task)
+		_mus_task = -1
 	if _amb_task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_amb_task)
 		_amb_task = -1
+
+func _build_music() -> void:
+	for n in MUS_NAMES:
+		if not _mus_cache.has(n):
+			var w := make_music(n)
+			if _abort:
+				return
+			_mus_cache[n] = w
 
 func _build_ambience_streams() -> void:
 	var out := {}
@@ -75,6 +105,22 @@ func _process(delta: float) -> void:
 			p.play(randf() * AMB_SECONDS * 0.9)
 			_amb[n] = p
 			_amb_level[n] = 0.0
+	if _mus_task >= 0 and WorkerThreadPool.is_task_completed(_mus_task):
+		WorkerThreadPool.wait_for_task_completion(_mus_task)
+		_mus_task = -1
+		for n in MUS_NAMES:
+			var p := AudioStreamPlayer.new()
+			p.bus = "Music"
+			p.stream = _mus_cache[n]
+			p.volume_db = -80.0
+			add_child(p)
+			p.play()
+			_mus[n] = p
+			_mus_level[n] = 0.0
+	for n in _mus.keys():
+		var tgt := _night if n == "night" else 1.0 - _night
+		_mus_level[n] = move_toward(float(_mus_level[n]), tgt, delta * 0.12)
+		(_mus[n] as AudioStreamPlayer).volume_db = linear_to_db(maxf(float(_mus_level[n]), 0.0001))
 	var k := clampf(delta * 1.5, 0.0, 1.0)
 	for n in _amb.keys():
 		var lv: float = lerpf(float(_amb_level[n]), float(_amb_target.get(n, 0.0)), k)
@@ -106,6 +152,11 @@ func play(name: String, pitch_jitter: float = 0.04) -> void:
 # Called every frame by the game: camera distance (m), hour 0..24, street activity 0..1, paused
 func update_ambience(cam_dist: float, hours: float, activity: float, paused: bool) -> void:
 	_amb_target = ambience_mix(cam_dist, hours, activity, paused)
+	# hysteresis: at high speed a day lasts seconds, so the track follows the evening and the morning only once each
+	if hours >= 20.0 or hours < 4.0:
+		_night = 1.0
+	elif hours >= 6.0 and hours < 18.0:
+		_night = 0.0
 
 # Pure mix rule (also used by the CI checks)
 static func ambience_mix(cam_dist: float, hours: float, activity: float, paused: bool) -> Dictionary:
@@ -140,7 +191,7 @@ func apply_volumes() -> void:
 		return
 	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(float(vol["master"]), 0.0001)))
 	AudioServer.set_bus_mute(0, muted or float(vol["master"]) <= 0.001)
-	for pair in [["SFX", "sfx"], ["Ambience", "ambience"]]:
+	for pair in [["SFX", "sfx"], ["Ambience", "ambience"], ["Music", "music"]]:
 		var idx := AudioServer.get_bus_index(pair[0])
 		if idx >= 0:
 			AudioServer.set_bus_volume_db(idx, linear_to_db(maxf(float(vol[pair[1]]), 0.0001)))
@@ -163,7 +214,7 @@ func save_settings() -> void:
 	cfg.save(cfg_path)
 
 func _setup_buses() -> void:
-	for nm in ["SFX", "Ambience"]:
+	for nm in ["SFX", "Ambience", "Music"]:
 		if AudioServer.get_bus_index(nm) < 0:
 			AudioServer.add_bus()
 			var idx := AudioServer.bus_count - 1
@@ -314,3 +365,57 @@ static func make_ambience(name: String) -> AudioStreamWAV:
 		var w := float(i) / float(fade)
 		out[i] = s[i] * w + s[n + i] * (1.0 - w)
 	return to_wav(out, AMB_RATE, true)
+
+# 32-second loop: soft pads under a sparse bell melody. Notes that ring past the end wrap into the beginning,
+# so the loop has no seam.
+static func make_music(name: String) -> AudioStreamWAV:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(name) + 5
+	var chords: Array = MUS_CHORDS[name]
+	var scale: Array = MUS_SCALE[name]
+	var n := int(MUS_BAR * chords.size() * MUS_RATE)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	var waves := {}   # rendered pad notes: chords share many of them
+	for c in range(chords.size()):
+		var t0 := MUS_BAR * float(c)
+		for k in range((chords[c] as Array).size()):
+			_add_note(s, t0, MUS_BAR + 1.4, int(chords[c][k]), 0.12 if k == 0 else 0.055, true, waves)
+		# two to four melody notes per chord, on the half-second grid
+		var step := rng.randi_range(0, 2)
+		while step < 8:
+			_add_note(s, t0 + 0.5 * float(step), 2.2, int(scale[rng.randi_range(0, scale.size() - 1)]), rng.randf_range(0.05, 0.09), false, waves)
+			step += rng.randi_range(2, 4)
+		if _abort:
+			break
+	return to_wav(s, MUS_RATE, true)
+
+static func _add_note(s: PackedFloat32Array, start: float, dur: float, midi: int, amp: float, pad: bool, waves: Dictionary) -> void:
+	var key := midi if pad else -midi
+	if not waves.has(key):
+		waves[key] = _note_wave(dur, midi, pad)
+	var w: PackedFloat32Array = waves[key]
+	var n := s.size()
+	var j := int(start * MUS_RATE) % n
+	for v in w:
+		s[j] += v * amp
+		j += 1
+		if j == n:
+			j = 0
+
+static func _note_wave(dur: float, midi: int, pad: bool) -> PackedFloat32Array:
+	var f := 440.0 * pow(2.0, (float(midi) - 69.0) / 12.0)
+	var cnt := int(dur * MUS_RATE)
+	var out := PackedFloat32Array()
+	out.resize(cnt)
+	var w1 := TAU * f / MUS_RATE
+	var w2 := w1 * (1.003 if pad else 2.0)   # pads: slightly detuned second voice; bells: soft octave
+	var rel := 1.4 * MUS_RATE
+	for i in range(cnt):
+		var e: float
+		if pad:
+			e = minf(1.0, float(i) / (0.9 * MUS_RATE)) * minf(1.0, float(cnt - i) / rel)
+		else:
+			e = minf(1.0, float(i) / (0.012 * MUS_RATE)) * exp(-3.2 * float(i) / float(cnt)) * minf(1.0, float(cnt - i) / 800.0)
+		out[i] = (sin(w1 * i) + (0.6 if pad else 0.25) * sin(w2 * i)) * e
+	return out

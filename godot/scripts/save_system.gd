@@ -36,11 +36,23 @@ static func _build_payload(sim: CitySimulation, extra: Dictionary = {}) -> Dicti
 
 static func _write_payload_to_path(abs_path: String, data: Dictionary) -> String:
 	DirAccess.make_dir_recursive_absolute(abs_path.get_base_dir())
-	var f := FileAccess.open_compressed(abs_path, FileAccess.WRITE, FileAccess.COMPRESSION_GZIP)
+	# own saves: write beside the old file and swap, so a crash while saving never destroys the previous save
+	var swap := abs_path.begins_with("user://")
+	var out := abs_path + ".tmp" if swap else abs_path
+	var f := FileAccess.open_compressed(out, FileAccess.WRITE, FileAccess.COMPRESSION_GZIP)
 	if f == null:
 		return "저장 실패: %s" % error_string(FileAccess.get_open_error())
 	f.store_string(JSON.stringify(data))
+	var werr := f.get_error()
 	f.close()
+	if werr != OK:
+		if swap:
+			DirAccess.remove_absolute(out)
+		return "저장 실패: %s" % error_string(werr)
+	if swap:
+		var rerr := DirAccess.rename_absolute(out, abs_path)
+		if rerr != OK:
+			return "저장 실패: %s" % error_string(rerr)
 	return ""
 
 static func _read_path(abs_path: String) -> Dictionary:
@@ -82,6 +94,16 @@ static func info(slot: String) -> Dictionary:
 	m["saved_at"] = int(d.get("saved_at", 0))
 	m["map"] = str(d.get("map", "default"))
 	return m
+
+# The most recent readable save ({} when there is none), with its "slot"
+static func latest() -> Dictionary:
+	var best := {}
+	for slot in SLOTS + [QUICK, AUTO]:
+		var i := info(slot)
+		if not i.is_empty() and int(i["save_format"]) <= GameVersion.SAVE_FORMAT and int(i["saved_at"]) > int(best.get("saved_at", 0)):
+			best = i
+			best["slot"] = slot
+	return best
 
 # Returns "" on success or an error message. `extra` (camera etc.) is returned via out_extra.
 static func load_into(sim: CitySimulation, slot: String, out_extra: Dictionary) -> String:

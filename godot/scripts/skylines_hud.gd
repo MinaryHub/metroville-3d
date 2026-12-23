@@ -122,6 +122,11 @@ var _sim_prog_lbl: Label
 var _map_import_dialog: FileDialog
 var _dist_ord_sliders := {}
 var _dist_ord_labels := {}
+var council: CouncilUI            # start screen, city issues, petitions, fiscal crisis
+var _sc_menu_btns := {}
+var _result_retry: Button
+var _renov_lbl: Label
+var _renov_btn: Button
 
 # Menu sliders follow the loaded audio settings
 func sync_audio() -> void:
@@ -410,12 +415,24 @@ func _sync_status_badges() -> void:
 					break
 			_iv_badge.text = "정보 뷰: %s · [끄기]" % iv_nm
 	if _toast_cc != null:
-		var any_b: bool = (_pause_badge != null and _pause_badge.visible) or (_iv_badge != null and _iv_badge.visible)
+		var any_b: bool = (_pause_badge != null and _pause_badge.visible) or (_iv_badge != null and _iv_badge.visible) \
+			or (council != null and council.fiscal_badge != null and (council.issue_badge.visible or council.fiscal_badge.visible))
 		var top_y: float = 98.0 if any_b else 62.0
 		_toast_cc.offset_top = top_y
 		_toast_cc.offset_bottom = top_y
 
+# Size and scale a panel that has just been shown (outside the tree, e.g. in tests, a default window is assumed)
+func fit_now(p: Control) -> void:
+	var vp: Vector2 = get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(1280.0, 720.0)
+	_fit_panel(p, vp)
+
+func saved_at_text(unix: int) -> String:
+	var dt := Time.get_datetime_dict_from_unix_time(unix + 9 * 3600)
+	return "%02d/%02d %02d:%02d 저장" % [dt["month"], dt["day"], dt["hour"], dt["minute"]]
+
 func is_pointer_over_ui(pos: Vector2) -> bool:
+	if council != null and council.start_screen.visible:
+		return true
 	for d in _ui_dialogs:
 		if is_instance_valid(d) and d.visible:
 			return true
@@ -609,6 +626,7 @@ func refresh_telemetry(sim: CitySimulation) -> void:
 	if _stats_panel.visible:
 		_refresh_stats(sim)
 	refresh_scenario(sim)
+	council.refresh(sim)
 	if _policy_panel.visible:
 		_refresh_policies()
 	_lbl_pop.text = _fmt_num(s["population"])
@@ -734,7 +752,8 @@ func _reg(p: Control) -> Control:
 	return p
 
 func _has_blocking_panel_open() -> bool:
-	for other in [_econ_panel, _stats_panel, _policy_panel, _transit_panel, _menu_panel, _backup_modal, _ms_popup, _result_panel, _sim_panel, _insp, _confirm_modal]:
+	for other in [_econ_panel, _stats_panel, _policy_panel, _transit_panel, _menu_panel, _backup_modal, _ms_popup, _result_panel, _sim_panel, _insp, _confirm_modal,
+			council.issue_modal, council.fired_modal, council.start_screen]:
 		if other != null and other.visible:
 			return true
 	for sp in _side_panels:
@@ -899,6 +918,7 @@ func _fit_responsive_panels(vp: Vector2) -> void:
 		[_ms_popup, 540.0, 450.0],
 		[_backup_modal, 560.0, 510.0],
 		[_confirm_modal, 420.0, 200.0],
+		[_result_panel, 480.0, 300.0],
 	]
 	for spec in modal_specs:
 		var mp: PanelContainer = spec[0]
@@ -1016,6 +1036,8 @@ func _build_ui() -> void:
 	_build_touch_bar()
 	_build_status_badges()
 	_build_confirm_modal()
+	council = CouncilUI.new()
+	council.build(self)
 
 	_tooltip = _panel(Color(0.04, 0.07, 0.11, 0.95), 6, 7)
 	_tooltip.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2042,10 +2064,11 @@ func _build_econ_panel() -> void:
 	var right := VBoxContainer.new(); right.size_flags_horizontal = Control.SIZE_EXPAND_FILL; cols.add_child(right)
 
 	left.add_child(_label("수입 (일)", 13, Color(0.45, 0.92, 0.55)))
-	for k in [["income_res", "주거세"], ["income_com", "상업세"], ["income_ind", "산업세"], ["income_off", "업무세"], ["income_transit", "대중교통 운임"], ["income_tourism", "관광·행사 수입"], ["income_trade", "광역 무역·수출"]]:
+	for k in [["income_res", "주거세"], ["income_com", "상업세"], ["income_ind", "산업세"], ["income_off", "업무세"], ["income_transit", "대중교통 운임"], ["income_tourism", "관광·행사 수입"], ["income_trade", "광역 무역·수출"], ["income_extra", "협약 수입"]]:
 		_econ_labels[k[0]] = _econ_row(left, k[1])
 	right.add_child(_label("지출 (일)", 13, Color(1.0, 0.5, 0.48)))
-	for k in [["upkeep_roads", "도로 유지비"], ["upkeep_services", "공공시설·발전소·역 유지비"], ["upkeep_transit", "선로·버스 운영비"], ["upkeep_policy", "정책 비용"], ["upkeep_import", "상품 수입 비용"], ["upkeep_loans", "대출 상환"]]:
+	for k in [["upkeep_roads", "도로 유지비"], ["upkeep_services", "공공시설·발전소·역 유지비"], ["upkeep_transit", "선로·버스 운영비"], ["upkeep_policy", "정책 비용"], ["upkeep_import", "상품 수입 비용"], ["upkeep_loans", "대출 상환"],
+			["upkeep_admin", "행정·복지비 (인구 비례)"], ["upkeep_contract", "소방·의료·치안 위탁비"], ["upkeep_aging", "노후 시설 수리비"], ["upkeep_extra", "협약 비용"]]:
 		_econ_labels[k[0]] = _econ_row(right, k[1])
 	_econ_labels["daily_net"] = _econ_row(right, "순이익")
 
@@ -2122,6 +2145,25 @@ func _build_econ_panel() -> void:
 			_refresh_econ(_sim.state))
 		row.add_child(btn)
 		_econ_labels["loan_" + lid] = [lab, btn]
+	var rrow := HBoxContainer.new()
+	vb.add_child(rrow)
+	_renov_lbl = _label("", 12, Color.WHITE)
+	_renov_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_renov_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	rrow.add_child(_renov_lbl)
+	_renov_btn = Button.new()
+	_renov_btn.custom_minimum_size = Vector2(88, 26)
+	_renov_btn.focus_mode = Control.FOCUS_NONE
+	_renov_btn.add_theme_font_size_override("font_size", 12)
+	_style_btn(_renov_btn, BTN_BG, 6)
+	_renov_btn.pressed.connect(func():
+		if _sim == null:
+			return
+		var rerr := CityCouncil.renovate_all(_sim)
+		if rerr != "":
+			toast(rerr)
+		_refresh_econ(_sim.state))
+	rrow.add_child(_renov_btn)
 
 const BUDGET_COLORS := {"power": Color(1.0, 0.82, 0.25), "water": Color(0.35, 0.70, 1.0), "garbage": Color(0.72, 0.62, 0.45),
 	"fire": Color(1.0, 0.42, 0.30), "police": Color(0.45, 0.60, 1.0), "health": Color(0.95, 0.45, 0.65),
@@ -2217,9 +2259,9 @@ func _econ_row(parent: VBoxContainer, name_s: String) -> Label:
 func _refresh_econ(s: Dictionary) -> void:
 	if _econ_budget_box != null and _econ_budget_box.visible and _econ_panel.visible:
 		_refresh_budget()
-	for k in ["income_res", "income_com", "income_ind", "income_off", "income_transit", "income_tourism", "income_trade"]:
+	for k in ["income_res", "income_com", "income_ind", "income_off", "income_transit", "income_tourism", "income_trade", "income_extra"]:
 		(_econ_labels[k] as Label).text = "+₩" + _fmt_num(int(s.get(k, 0)))
-	for k in ["upkeep_roads", "upkeep_services", "upkeep_transit", "upkeep_policy", "upkeep_import", "upkeep_loans"]:
+	for k in ["upkeep_roads", "upkeep_services", "upkeep_transit", "upkeep_policy", "upkeep_import", "upkeep_loans", "upkeep_admin", "upkeep_contract", "upkeep_aging", "upkeep_extra"]:
 		(_econ_labels[k] as Label).text = "-₩" + _fmt_num(s[k])
 	var net: int = s["daily_net"]
 	var nl: Label = _econ_labels["daily_net"]
@@ -2249,6 +2291,15 @@ func _refresh_econ(s: Dictionary) -> void:
 				lab.text = "%s 이용 중 · 남은 %d일 · 하루 ₩%s · 잔액 ₩%s" % [d["name"], int(ln["left"]), _fmt_num(int(ln["daily"])), _fmt_num(int(ln["remain"]))]
 				btn.text = "조기 상환 ₩%s" % _fmt_num(_sim.payoff_amount(d["id"]))
 				btn.disabled = int(s["treasury"]) < _sim.payoff_amount(d["id"])
+		var bo := _sim.active_loan("bailout")
+		if not bo.is_empty():
+			(_econ_labels["credit"] as Label).text += " · 구제금융 하루 ₩%s (%d일 남음)" % [_fmt_num(int(bo["daily"])), int(bo["left"])]
+		var rn := CityCouncil.renovation_list(_sim)
+		var rn_n: int = (rn["ids"] as Array).size()
+		_renov_lbl.text = "노후 공공시설 %d곳 · 개보수하면 하루 ₩%s 절감" % [rn_n, _fmt_num(int(rn["saving"]))] if rn_n > 0 else "노후 공공시설 없음 (지은 지 60일이 지나면 수리비가 늘어납니다)"
+		_renov_btn.visible = rn_n > 0
+		_renov_btn.text = "개보수 ₩%s" % _fmt_num(int(rn["cost"]))
+		_renov_btn.disabled = int(s["treasury"]) < int(rn["cost"])
 	(_econ_labels["util"] as Label).text = "전력 %d / %d MW · 수도 %d / %d ㎥ · 평균 지가 %d · 교통 흐름 %d%%\n대중교통 분담률 %d%% · 하루 이용객 %s명 · 지하철 %d개 노선 · 버스 %d개 노선" % [
 		int(s["power_use"]), int(s["power_prod"]), int(s["water_use"]), int(s["water_prod"]), int(s["avg_land_value"]), int(s["traffic_flow"] * 100.0),
 		int(s["transit_share"] * 100.0), _fmt_num(s["transit_riders"]), _sim.metro_lines.size() if _sim != null else 0, _sim.bus_lines.size() if _sim != null else 0]
@@ -2561,7 +2612,8 @@ func _build_menu_panel() -> void:
 	for scd in CitySimulation.SCENARIOS:
 		var bsc := Button.new()
 		var sname: String = str(scd["name"])
-		bsc.text = "%s (%d개월)" % [sname, int(scd["days"]) / CitySimulation.DAYS_PER_MONTH]
+		bsc.text = CouncilUI.scenario_caption(scd)
+		_sc_menu_btns[scd["id"]] = bsc
 		bsc.tooltip_text = scd["brief"]
 		bsc.custom_minimum_size = Vector2(220, 32)
 		bsc.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -2677,8 +2729,8 @@ func _build_menu_panel() -> void:
 		ub.pressed.connect(func(): ui_size_changed.emit(ui_lv))
 		uh.add_child(ub)
 		_ui_size_buttons.append(ub)
-	tab_set.add_child(_label("소리 (효과음 · 도시 환경음)", 12, Color(0.70, 0.88, 1.0)))
-	for pair in [["master", "전체"], ["sfx", "효과음"], ["ambience", "환경음"]]:
+	tab_set.add_child(_label("소리 (배경음악 · 효과음 · 도시 환경음)", 12, Color(0.70, 0.88, 1.0)))
+	for pair in [["master", "전체"], ["music", "배경음악"], ["sfx", "효과음"], ["ambience", "환경음"]]:
 		var ah := HBoxContainer.new()
 		ah.add_theme_constant_override("separation", 6)
 		tab_set.add_child(ah)
@@ -2791,6 +2843,8 @@ func _toggle_panel(p: Control) -> void:
 		_refresh_milestones()
 	if p == _menu_panel and show:
 		refresh_save_slots()
+		for scd in CitySimulation.SCENARIOS:
+			(_sc_menu_btns[scd["id"]] as Button).text = CouncilUI.scenario_caption(scd)
 	_sync_status_badges()
 	if show:
 		var vp: Vector2 = get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(1280.0, 720.0)
@@ -3105,6 +3159,15 @@ func _build_scenario_panels() -> void:
 	_style_btn(ok, ACCENT)
 	ok.pressed.connect(func(): _result_panel.visible = false)
 	vb.add_child(ok)
+	_result_retry = Button.new()
+	_result_retry.text = "다시 도전"
+	_result_retry.custom_minimum_size = Vector2(160, 36)
+	_result_retry.focus_mode = Control.FOCUS_NONE
+	_style_btn(_result_retry, BTN_BG)
+	_result_retry.pressed.connect(func():
+		_result_panel.visible = false
+		scenario_requested.emit(str(_sim.state["scenario"])))
+	vb.add_child(_result_retry)
 
 func show_scenario_result(won: bool, text: String) -> void:
 	_result_lbl.text = ("시나리오 성공!" if won else "시나리오 실패") + "\n\n" + text
@@ -3742,7 +3805,7 @@ func _refresh_inspector(b: Dictionary) -> void:
 # Toasts
 # ---------------------------------------------------------------------------
 func _on_notify(text: String, kind: String) -> void:
-	if kind == "chirp" or kind == "info":
+	if kind == "chirp" or kind == "info" or (_sim != null and _sim.quiet):
 		return
 	var p := _panel(Color(0.08, 0.12, 0.18, 0.95), 8, 8)
 	p.mouse_filter = Control.MOUSE_FILTER_IGNORE

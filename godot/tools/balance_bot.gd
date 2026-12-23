@@ -1,6 +1,15 @@
 extends SceneTree
+# Headless balance harness: a simple bot plays the city and prints one ROW per day.
 # Usage (from godot/): godot --headless --path . -s res://tools/balance_bot.gd -- scenario=full|noservices|noutil|passive|demo days=60 tax=9 seed=7
-# Headless balance harness. Args after "--": scenario=<full|noservices|noutil|passive> days=<n> seed=<n> tax=<pct>
+# check=1 judges the run against RULES below and exits with code 1 when the balance has drifted (run by CI).
+
+# Averages over the last 10 days: income / expenses, population, and whether the mayor may be dismissed
+const RULES := {
+	"full": {"ratio": [1.15, 1.85], "min_pop": 5000, "dismissed": false},      # a normally run city: profitable, not a money printer
+	"noservices": {"ratio": [0.0, 1.0]},                                       # no fire / health / police / schools: loses money
+	"noutil": {"ratio": [0.0, 1.0]},                                           # no power or water: loses money
+	"demo": {"ratio": [1.1, 1.85], "min_pop": 20000, "dismissed": false}
+}
 
 var sim: CitySimulation
 var cx := TerrainField.WORLD_CENTER
@@ -28,6 +37,7 @@ func _init() -> void:
 	else:
 		sim.new_city()
 	sim.rng.seed = int(arg("seed", "7"))
+	seed(int(arg("seed", "7")))   # Array.shuffle() below uses the global generator
 	var tax := float(arg("tax", "9")) / 100.0
 	for k in ["tax_res", "tax_com", "tax_ind", "tax_off"]:
 		sim.state[k] = tax
@@ -47,6 +57,18 @@ func _init() -> void:
 					empty += 1
 				else:
 					unusable += 1
+		# essential services come before more roads, like for a player who reads the petitions
+		var reserve := 3000
+		if scenario == "full":
+			for e in [["unc_fire", "fire", 500], ["unc_health", "hospital", 700], ["unc_police", "police", 1100]]:
+				if float(sim.state[e[0]]) < 0.30 or int(sim.state["population"]) < int(e[2]) or not sim.is_building_unlocked(e[1]):
+					continue
+				var cost_e: int = CitySimulation.BUILDING_SPECS[e[1]]["cost"]
+				if int(sim.state["treasury"]) < cost_e + 2000:
+					reserve = maxi(reserve, cost_e + 2000)
+				elif _place_service_near_city(e[1], {"fire": 1, "hospital": 2, "police": 4}[e[1]]):
+					services_built[e[1]] = services_built.get(e[1], 0) + 1
+					spent_svc += cost_e
 		if scenario != "passive" and scenario != "demo":
 			var tries := 0
 			while empty < 40 and plan_i < plan.size() and tries < 3:
@@ -54,7 +76,7 @@ func _init() -> void:
 				var before: int = sim.state["treasury"]
 				var p: Array = plan[plan_i]
 				var cost := sim.road_cost(p[0], p[1], p[2])
-				if before < cost + 3000:
+				if before < cost + reserve:
 					break
 				var res := sim.build_road(p[0], p[1], p[2])
 				plan_i += 1
@@ -101,10 +123,12 @@ func _init() -> void:
 				if _place_service_near_city(bt):
 					services_built[bt] = services_built.get(bt, 0) + 1
 					spent_svc += b2 - sim.state["treasury"]
+		_decide_issue()
 		# --- simulate one day (40 s @ 1x)
 		for _s in range(int(CitySimulation.DAY_SECONDS)):
 			sim.step_frame(1.0, 1.0)
 		var s: Dictionary = sim.state
+		log_rows.append([int(s["daily_income"]), int(s["daily_upkeep"]), int(s["population"])])
 		var aband := 0
 		var building := 0
 		var probs := 0
@@ -119,7 +143,12 @@ func _init() -> void:
 			s["goods_ratio"], s["avg_land_value"], s["traffic_flow"]]
 			+ " pm=%.0f gar=%.2f sew=%.2f old=%.2f price=%d pir=%.1f" % [s["pm25"], s["garbage_ratio"], s["sewage_untreated"],
 			float(s["n_old"]) / maxf(1.0, float(s["n_child"]) + float(s["n_work"]) + float(s["n_old"])), int(s["house_price"]), s["pir"]]
-			+ " nogrid=%d lowp=%d lines=%d" % [int(s.get("util_nogrid", 0)), int(s.get("util_lowpress", 0)), sim.util.lines.size()])
+			+ " nogrid=%d lowp=%d lines=%d" % [int(s.get("util_nogrid", 0)), int(s.get("util_lowpress", 0)), sim.util.lines.size()]
+			+ " admin=%d contract=%d aging=%d svc=%d road=%d fiscal=%d" % [int(s["upkeep_admin"]), int(s["upkeep_contract"]), int(s["upkeep_aging"]),
+			int(s["upkeep_services"]), int(s["upkeep_roads"]), int(s["fiscal_stage"])])
+		if bool(s["dismissed"]):
+			print("DISMISSED day=%d" % int(s["day"]))
+			break
 	var by_type := {}
 	for b in sim.buildings:
 		by_type[b["type"]] = by_type.get(b["type"], 0) + 1
@@ -132,8 +161,43 @@ func _init() -> void:
 	print("SUMMARY scenario=%s roads_spent=%d util_spent=%d svc_spent=%d plan_used=%d/%d types=%s" % [scenario, spent_roads, spent_util, spent_svc, plan_i, plan.size(), str(by_type)])
 	print("LEVELS ", lv)
 	print("NEWS ", sim.news.slice(0, 5).map(func(n): return n["text"]))
+	print("COUNCIL issues=%d petitions=%d open=%s" % [int(sim.state["issues_done"]), int(sim.state["petitions_done"]), str(sim.state["petitions"])])
 	print("WALL_MS ", Time.get_ticks_msec() - t0)
-	quit()
+	quit(_judge(scenario) if arg("check", "0") == "1" else 0)
+
+# Player-like: pay for the quick fix when the city can easily afford it
+func _decide_issue() -> void:
+	var iss: Dictionary = sim.state["issue"]
+	if iss.is_empty():
+		return
+	var ch: Array = CityCouncil.ISSUES[iss["id"]]["choices"]
+	for i in range(ch.size()):
+		var cost := CityCouncil.cost_of(sim, ch[i])
+		if cost * 5 <= int(sim.state["treasury"]) or i == ch.size() - 1 or iss["id"] == "bailout":
+			CityCouncil.resolve_issue(sim, i)
+			return
+
+func _judge(scenario: String) -> int:
+	var rule: Dictionary = RULES.get(scenario, {})
+	var inc := 0.0
+	var upk := 0.0
+	var pop := 0.0
+	var last := log_rows.slice(maxi(0, log_rows.size() - 10))
+	for r in last:
+		inc += r[0]
+		upk += r[1]
+		pop += r[2]
+	pop /= float(maxi(1, last.size()))
+	var ratio := inc / maxf(1.0, upk)
+	var bad: Array[String] = []
+	if rule.has("ratio") and (ratio < float(rule["ratio"][0]) or ratio > float(rule["ratio"][1])):
+		bad.append("income/expenses %.2f outside %s" % [ratio, str(rule["ratio"])])
+	if rule.has("min_pop") and pop < float(rule["min_pop"]):
+		bad.append("population %d < %d" % [int(pop), int(rule["min_pop"])])
+	if rule.has("dismissed") and bool(sim.state["dismissed"]) != bool(rule["dismissed"]):
+		bad.append("dismissed=%s" % str(sim.state["dismissed"]))
+	print("%s balance.%s ratio=%.2f pop=%d %s" % ["PASS" if bad.is_empty() else "FAIL", scenario, ratio, int(pop), " · ".join(bad)])
+	return 0 if bad.is_empty() else 1
 
 func _h(x: float, z: float) -> Vector3:
 	return Vector3(x, TerrainField.sample_height(x, z) + 0.22, z)
@@ -177,7 +241,7 @@ func _zone_new(seg_ids: Array) -> void:
 			for cid in sim.zones.seg_cells.get(sid, []):
 				var c: Dictionary = sim.zones.cells[cid]
 				if c["side"] == side and c["zone"] == 0:
-					c["zone"] = z
+					sim.zones.set_cell_zone(c, z)
 			# demand reacts to what was just zoned (cheap anticipation)
 			if z == ZoneGrid.Zone.RES_LOW or z == ZoneGrid.Zone.RES_HIGH: s["demand_r"] -= 0.25
 			elif z == ZoneGrid.Zone.IND: s["demand_i"] -= 0.3
@@ -207,14 +271,27 @@ func _place_any(bt: String, spots: Array) -> bool:
 			return sim.place_service(bt, p, 0.0)
 	return false
 
-func _place_service_near_city(bt: String) -> bool:
+# need: bit of the uncovered service (1 fire, 2 health, 4 police): only roads beside such buildings are tried
+func _place_service_near_city(bt: String, need: int = 0) -> bool:
 	# Try spots along built roads near the population centre
+	var spots: Array[Vector3] = []
+	if need > 0:
+		for b in sim.buildings:
+			if int(b.get("_uc", 0)) & need:
+				spots.append(b["pos"])
 	var segs := sim.roads.segments.values()
 	segs.shuffle()
 	for seg in segs:
 		if seg["type"] == RoadNetwork.RoadType.SIX_LANE_HIGHWAY:
 			continue
 		var p := sim.roads.sample_pos(seg, 0.5) + sim.roads.sample_right(seg, 0.5) * 22.0
+		if need > 0:
+			var near := 0
+			for q in spots:
+				if q.distance_to(p) < 150.0:
+					near += 1
+			if near * 5 < spots.size():
+				continue
 		var ev := sim.evaluate_placement(bt, p, 0.0)
 		if ev["valid"]:
 			return sim.place_service(bt, p, 0.0)

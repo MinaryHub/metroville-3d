@@ -9,6 +9,7 @@ const float low_gfx = 1.0;         // phone / low preset: everything that is onl
 global uniform float low_gfx;
 #endif
 global uniform float city_night;   // 0 day .. 1 night
+global uniform float city_glow;    // 1: tall buildings are floodlit (development plan)
 global uniform float city_wet;     // 0 dry .. 1 rain-soaked
 global uniform vec3 sun_dir;       // world space, towards the sun (or moon)
 global uniform vec3 sky_top;

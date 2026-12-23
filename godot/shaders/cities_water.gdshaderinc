@@ -75,6 +75,7 @@ void fragment() {
 	vec3 body = mix(shallow_color, deep_color, depth_t);
 	body = mix(shore_color, body, smoothstep(0.0, 0.09, depth));
 	body *= 1.0 + crest * 0.35;
+	body = mix(body, vec3(dot(body, vec3(0.30, 0.48, 0.22))) * vec3(0.55, 0.78, 1.0), 0.70 * city_night);
 
 	float ndotv = clamp(dot(wn, v), 0.0, 1.0);
 	float fres = 0.03 + 0.97 * pow(1.0 - ndotv, 5.0);

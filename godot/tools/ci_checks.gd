@@ -8,12 +8,12 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 141
+const EXPECTED_CHECKS := 169
 const SECTIONS := ["demo_city", "bank", "council", "districts_and_hanok", "utility_lines",
 	"fire_dispatch", "traffic", "commute", "dust_scenario", "save_roundtrip",
 	"backup_and_restore", "stage1_controls", "audio_synth", "mobile_large_city", "stage3_diagnostics_and_transit",
 	"road_craft_and_ux", "stage4_landscape_and_variety", "signs_and_city_scale", "surface_shading", "city_simulator_lab", "ai_tools",
-	"phone_layout", "sliced_ticks", "big_city_frames", "uiwang_map", "newyork_map", "seoul_map"]
+	"phone_layout", "growth_plan", "national_projects", "awards_and_rank", "modes_and_daily", "front_end", "camera_feel", "sliced_ticks", "big_city_frames", "uiwang_map", "newyork_map", "seoul_map"]
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -27,7 +27,10 @@ func run_days(sim: CitySimulation, days: float) -> void:
 	for i in range(int(CitySimulation.DAY_SECONDS * days)):
 		sim.step_frame(1.0, 1.0)
 
-func _init() -> void:
+func _initialize() -> void:
+	process_frame.connect(_run, CONNECT_ONE_SHOT)   # nodes added to the root work from the first frame on
+
+func _run() -> void:
 	var t0 := Time.get_ticks_msec()
 	var only := PackedStringArray()
 	for a in OS.get_cmdline_user_args():
@@ -978,8 +981,324 @@ func phone_layout() -> void:
 	h.free()
 	var d := SkylinesHUD.new()
 	d.setup(sim)
-	check("phone.desktop_row_unchanged", not d.compact and d._top_left.get_child_count() == 12 and d._top_right.get_child_count() == 3)
+	check("phone.desktop_row_unchanged", not d.compact and d._top_left.get_child_count() == 13 and d._top_right.get_child_count() == 3)
 	d.free()
+
+# Development plan: points for grades, steps in order, every effect really read by the simulation, saves
+func growth_plan() -> void:
+	var sim := CitySimulation.new()
+	sim.new_city()
+	var early := CityGrowth.adopt(sim, "move1")
+	sim.state["milestone"] = 2
+	CityGrowth.sync_milestones(sim)
+	var pts := CityGrowth.points(sim)
+	CityGrowth.sync_milestones(sim)
+	var skip := CityGrowth.adopt(sim, "move2")
+	var cap0 := sim.perk("road_cap")
+	var got := CityGrowth.adopt(sim, "move1")
+	var twice := CityGrowth.adopt(sim, "move1")
+	check("growth.points_and_order", early != "" and pts == 2 * CityGrowth.MILESTONE_PTS and skip != "" and got == "" and twice != "" and CityGrowth.points(sim) == pts - 1
+		and is_equal_approx(sim.perk("road_cap") - cap0, 0.08), "pts=%d cap=%.2f" % [pts, sim.perk("road_cap")])
+	var s2 := CitySimulation.new()
+	s2.load_dict(JSON.parse_string(JSON.stringify(sim.to_dict())))
+	check("growth.saved", CityGrowth.has(s2, "move1") and CityGrowth.points(s2) == pts - 1 and is_equal_approx(s2.perk("road_cap"), sim.perk("road_cap")))
+	# the tree itself: five full branches, and no effect that nothing reads
+	var src := ""
+	for f in ["city_simulation", "city_council", "city_growth", "city_awards", "city_renderer", "main_city"]:
+		src += FileAccess.get_file_as_string("res://scripts/%s.gd" % f)
+	var bad: Array = []
+	for br in CityGrowth.BRANCHES:
+		for i in range(5):
+			if not CityGrowth.NODES.has(CityGrowth.node_at(br["id"], i)):
+				bad.append("%s%d" % [br["id"], i + 1])
+	var keys := {}
+	for n in CityGrowth.NODES.values():
+		keys.merge(n[5])
+	for l in GameModes.LEVELS.values():
+		keys.merge(l["fx"])
+	for t in GameModes.TWISTS.values():
+		keys.merge(t["fx"])
+	for g in GrandProjects.DATA.values():
+		keys.merge(g["fx"])
+	for k in keys.keys():
+		if src.find("perk(\"%s\")" % k) < 0 and src.find("perks.get(\"%s\"" % k) < 0:
+			bad.append(k)
+	check("growth.every_effect_used", bad.is_empty(), str(bad) if not bad.is_empty() else "%d effects" % keys.size())
+	# a finished tree changes the demo city for the better
+	var a := demo()
+	var b := demo()
+	CityGrowth.grant(b, 60, "ci")
+	for n in CityGrowth.NODES.keys():
+		CityGrowth.adopt(b, n)
+	run_days(a, 2)
+	run_days(b, 2)
+	check("growth.full_plan_pays", (CityGrowth.data(b)["have"] as Array).size() == 25 and int(b.state["daily_net"]) > int(a.state["daily_net"]) and float(b.state["happiness"]) > float(a.state["happiness"])
+		and float(b.state["traffic_flow"]) >= float(a.state["traffic_flow"]), "net %d>%d happy %.3f>%.3f" % [a.state["daily_net"], b.state["daily_net"], a.state["happiness"], b.state["happiness"]])
+
+# National projects: one of each, three stages that wait for money, their gift to the city, the space centre
+func national_projects() -> void:
+	var sim := demo()
+	run_days(sim, 1)
+	sim.state["unlock_all"] = true
+	sim.state["treasury"] = 900000
+	var site := ShotPresets.free_site(sim, "gp_wheel")
+	var placed: bool = not site.is_empty() and sim.place_service("gp_wheel", site["pos"], site["yaw"])
+	var b := GrandProjects.site(sim, "gp_wheel")
+	var second := GrandProjects.why_not(sim, "gp_tower")
+	var same := GrandProjects.why_not(sim, "gp_wheel")
+	var ok0: bool = placed and b.has("gp") and b["status"] == "building"
+	var plan := GrandProjects.days_left(b)
+	sim.state["treasury"] = 100
+	GrandProjects.tick(sim, b, GrandProjects.stage_len(b))
+	var waits: bool = bool(b["gp"]["wait"])
+	var t0 := GrandProjects.progress(b)
+	GrandProjects.tick(sim, b, 50.0)
+	var held: bool = is_equal_approx(GrandProjects.progress(b), t0)
+	sim.state["treasury"] = 900000
+	GrandProjects.set_rush(sim, b, true)
+	var cost := GrandProjects.stage_cost(b)
+	GrandProjects.tick(sim, b, 1.0)
+	var paid := 900000 - int(sim.state["treasury"])
+	check("projects.stages", ok0 and second != "" and same != "" and waits and held and paid == cost and cost == int(round(float(GrandProjects.DATA["gp_wheel"]["stage"]) * GrandProjects.RUSH_COST)) and plan > 4.0,
+		"plan=%.1fd paid=%d" % [plan, paid])
+	var s2 := CitySimulation.new()
+	s2.load_dict(JSON.parse_string(JSON.stringify(sim.to_dict())))
+	var b2 := GrandProjects.site(s2, "gp_wheel")
+	check("projects.saved", b2.has("gp") and int(b2["gp"]["s"]) == 1 and bool(b2["gp"]["rush"]) and is_equal_approx(GrandProjects.progress(b2), GrandProjects.progress(b)))
+	var done := [0]
+	sim.grand_finished.connect(func(_b): done[0] += 1)
+	var pts := CityGrowth.points(sim)
+	for i in range(4):
+		if b.has("gp"):
+			GrandProjects.tick(sim, b, GrandProjects.stage_len(b))
+	var fx: Dictionary = GrandProjects.DATA["gp_wheel"]["fx"]
+	var k: String = fx.keys()[0]
+	check("projects.finish", done[0] == 1 and b["status"] == "active" and not b.has("gp") and CityGrowth.points(sim) == pts + GrandProjects.POINTS and is_equal_approx(sim.perk(k), float(fx[k]))
+		and GrandProjects.finished(sim) == 1 and GrandProjects.why_not(sim, "gp_tower") == "", "%s=%.2f" % [k, sim.perk(k)])
+	# rockets keep flying
+	var spot := ShotPresets.free_site(sim, "gp_space")
+	sim.place_service("gp_space", spot["pos"], spot["yaw"])
+	var sp := GrandProjects.site(sim, "gp_space")
+	for i in range(6):
+		if sp.has("gp"):
+			GrandProjects.tick(sim, sp, GrandProjects.stage_len(sp))
+	var up := [0]
+	sim.rocket_launched.connect(func(_b): up[0] += 1)
+	for i in range(14):
+		sim.state["day"] = int(sim.state["day"]) + 1
+		GrandProjects.on_day(sim)
+	check("projects.launches", sp["status"] == "active" and up[0] >= 2 and int(sim.state["launches"]) == up[0], "%d launches" % up[0])
+	# every model builds at every stage, on phones too
+	var B := BuildingBuilder.new()
+	var broken: Array = []
+	for t in GrandProjects.TYPES:
+		for lite in [false, true]:
+			for p in [0.1, 0.6, 1.0]:
+				var rec := {"id": 1, "type": t, "pos": Vector3.ZERO, "yaw": 0.0, "w": CitySimulation.BUILDING_SPECS[t]["w"], "d": CitySimulation.BUILDING_SPECS[t]["d"], "h": 40.0, "level": 1, "status": "active", "style": 0}
+				if p < 1.0:
+					rec["gp"] = {"s": int(p * 3.0), "t": fmod(p * 3.0, 1.0) * float(GrandProjects.DATA[t]["days"]) * CitySimulation.DAY_SECONDS, "rush": false, "wait": false, "k": 0}
+					rec["status"] = "building"
+				B.mobile_simple = lite
+				var n: Node3D = B.build_building(rec)
+				if n == null or n.find_children("*", "MeshInstance3D", true, false).is_empty():
+					broken.append("%s%s@%.1f" % [t, "/lite" if lite else "", p])
+				if n != null:
+					n.free()
+	check("projects.models", broken.is_empty(), str(broken))
+
+# Achievements, the seasonal report card and the national ranking
+func awards_and_rank() -> void:
+	var dead: Array = []
+	var sim := demo()
+	run_days(sim, 1)
+	for id in CityAwards.LIST.keys():
+		var a: Array = CityAwards.LIST[id]
+		if str(a[0]) == "" or str(a[1]) == "" or absf(float(a[3])) <= 0.0:
+			dead.append(id)
+		CityAwards.progress(sim, id)
+	var d := CityAwards.data(sim)
+	check("awards.list", dead.is_empty() and CityAwards.LIST.size() >= 30 and int(d["t0"]) > 0, "%d awards" % CityAwards.LIST.size())
+	# an example city hands nothing to the player on its first day
+	var free := CityGrowth.points(sim)
+	run_days(sim, 1)
+	check("awards.nothing_for_free", free <= 14 and CityGrowth.points(sim) - free <= 4, "%d then %d points, %d inherited" % [free, CityGrowth.points(sim), (d["have"] as Array).size()])
+	var before: int = (d["have"] as Array).size()
+	var won: Array = []
+	sim.award_won.connect(func(id, _f): won.append(id))
+	var pts := CityGrowth.points(sim)
+	CityAwards.count(sim, "photos", 50)
+	CityAwards.count(sim, "issues", 50)
+	CityAwards.check(sim)
+	CityAwards.check(sim)
+	check("awards.earned_once", won.size() >= 1 and (d["have"] as Array).size() == before + won.size() and CityGrowth.points(sim) == pts + won.size(), str(won))
+	# twelve days later the report card is there
+	var reps := [0]
+	sim.report_ready.connect(func(_r): reps[0] += 1)
+	for i in range(CityAwards.REPORT_DAYS + 1):
+		sim.state["day"] = int(sim.state["day"]) + 1
+		CityAwards.on_day(sim)
+	var sc: Array = CityAwards.scores(sim)
+	var span := true
+	for v in sc:
+		span = span and float(v) >= 0.0 and float(v) <= 100.0
+	var list := CityAwards.ranking(sim)
+	check("awards.report_and_rank", reps[0] == 1 and sc.size() == CityAwards.FIELDS.size() and span and list.size() == 12 and int(d["rank"]) >= 1 and int(d["rank"]) <= 12 and CityAwards.grade(100.0) == "S" and CityAwards.grade(0.0) == "D",
+		"avg %.0f rank %d" % [CityAwards.average(sc), d["rank"]])
+	var tips := CityAdvisor.tips(sim, 5)
+	var poor := CitySimulation.new()
+	poor.new_city()
+	var first := CityAdvisor.tips(poor, 3)
+	var good := not first.is_empty()
+	var icons := icon_names()
+	for t in tips + first:
+		good = good and str(t["title"]) != "" and str(t["line"]) != "" and t["go"] is Dictionary and icons.has(str(t["icon"]))
+	check("advisor.tips", good, "%d for the demo, first step: %s" % [tips.size(), first[0]["title"] if not first.is_empty() else "-"])
+
+# Difficulty, creative cities and the challenge of the day
+func modes_and_daily() -> void:
+	var money := {}
+	for lv in GameModes.LEVELS.keys():
+		var c := CitySimulation.new()
+		c.new_city()
+		GameModes.pending = {"level": lv, "name": "시험시"}
+		GameModes.apply_pending(c)
+		money[lv] = int(c.state["treasury"])
+		if lv == "creative":
+			c.state["treasury"] = -500000
+			run_days(c, 2)
+			check("modes.creative", int(c.state["treasury"]) > 1000000 and c.is_building_unlocked("gp_space") and not bool(c.state["dismissed"]) and (CityAwards.data(c)["have"] as Array).is_empty()
+				and str(c.state["city_name"]) == "시험시" and GameModes.pending.is_empty())
+	check("modes.start_money", money["easy"] > money["normal"] and money["normal"] > money["hard"], str(money))
+	var a := demo()
+	var h := demo()
+	GameModes.start(h, "hard")
+	run_days(a, 1)
+	run_days(h, 1)
+	check("modes.hard_costs_more", int(h.state["daily_net"]) < int(a.state["daily_net"]), "%d < %d" % [h.state["daily_net"], a.state["daily_net"]])
+	# the same for everybody, different every day
+	var d1 := GameModes.daily("2027-03-02")
+	var kinds := {}
+	var sane := JSON.stringify(d1) == JSON.stringify(GameModes.daily("2027-03-02"))
+	for i in range(1, 29):
+		var d := GameModes.daily("2027-02-%02d" % i)
+		kinds["%s%s" % [d["base"], str(d["twists"])]] = true
+		sane = sane and (d["twists"] as Array).size() == 2 and d["twists"][0] != d["twists"][1] and (d["goals"] as Array).size() == 3 and int(d["days"]) >= 28
+	check("daily.same_for_all", sane and kinds.size() >= 20, "%d kinds in 28 days" % kinds.size())
+	var s := CitySimulation.new()
+	s.start_scenario("daily")
+	var on: bool = str(s.state["scenario"]) == "daily" and not (s.state["daily"] as Dictionary).is_empty() and s.perks.size() > 0
+	s.state["sc_result"] = "win"
+	s.state["day"] = int(s.state["sc_start"]) + 5
+	var again := CitySimulation.new()
+	again.load_dict(JSON.parse_string(JSON.stringify(s.to_dict())))
+	check("daily.runs_and_saves", on and GameModes.stars(s) == 3 and GameModes.stars(again) == 3 and str(again.scenario_now()["name"]) == str(s.scenario_now()["name"]), str(s.state["daily"].get("name", "")))
+	var path := "user://ci_daily.cfg"
+	DirAccess.remove_absolute(path)
+	var f1 := GameModes.store_daily("2027-01-01", 2, 30, path)
+	var worse := GameModes.store_daily("2027-01-01", 1, 20, path)
+	GameModes.store_daily("2027-01-02", 3, 25, path)
+	check("daily.records", f1 and not worse and int(GameModes.daily_best("2027-01-01", path)["stars"]) == 2 and GameModes.streak("2027-01-03", path) == 2 and GameModes.streak("2027-01-05", path) == 0)
+	DirAccess.remove_absolute(path)
+
+# Title screen, goals window, search, icons, film looks
+func front_end() -> void:
+	var sim := demo()
+	var h := SkylinesHUD.new()
+	h.setup(sim)
+	h.model_builder = BuildingBuilder.new()
+	h.goals.bind(sim)
+	var pages := 0
+	for t in range(4):
+		h.goals.open(t)
+		h.goals.refresh(sim)
+		if h.goals.is_open() and h.goals.tab == t and (h.goals._pages[t] as Control).visible and h.goals._pages[t].find_children("*", "Button", true, false).size() + h.goals._pages[t].find_children("*", "Label", true, false).size() > 5:
+			pages += 1
+	h.goals.toggle(3)
+	check("front.goals_window", pages == 4 and not h._has_blocking_panel_open(), "%d pages" % pages)
+	var st := h.council.start
+	st.show_title()
+	var hidden: bool = not h._root.visible
+	for p in ["new", "daily", "scenario"]:
+		st.show_page(p)
+	var asked := [{}]
+	st.found_requested.connect(func(o): asked[0] = o)
+	st.show_page("new")
+	st._level = "hard"
+	st._map = "coastal"
+	st._found()
+	check("front.title_screen", hidden and h._root.visible and not st.title and str(asked[0].get("level", "")) == "hard" and str(asked[0].get("map", "")) == "coastal" and str(asked[0].get("name", "")) != "", str(asked[0]))
+	# every icon that is asked for by name exists
+	var icons := icon_names()
+	var missing := {}
+	var names := RegEx.create_from_string("\"icon\": \"([a-z_]+)\"")
+	for f in ["game_modes", "grand_projects", "city_growth", "goals_ui", "start_ui", "city_council", "city_awards"]:
+		for m in names.search_all(FileAccess.get_file_as_string("res://scripts/%s.gd" % f)):
+			if not icons.has(m.get_string(1)):
+				missing[m.get_string(1)] = f
+	for t in QuickTools.TOOLS:
+		if not icons.has(str(t[5])):
+			missing[str(t[5])] = "tool " + str(t[3])
+	check("front.icons_exist", missing.is_empty(), str(missing))
+	# search: by words, by first consonants, and every entry points at something that is there
+	check("front.search", QuickTools.initials("소방서") == "ㅅㅂㅅ" and QuickTools.score("소방", "소방서", "불 119") > QuickTools.score("ㅅㅂ", "소방서", "불 119") and QuickTools.score("ㅅㅂ", "소방서", "불 119") > QuickTools.score("119", "소방서", "불 119")
+		and QuickTools.score("119", "소방서", "불 119") > 0 and QuickTools.score("바다", "소방서", "불 119") == 0)
+	h.free()
+	var films := {}
+	for f in PhotoMode.FILMS:
+		for k in (f[2] as Dictionary).keys():
+			if not PhotoMode.BASE.has(k):
+				films[k] = f[0]
+	var code := FileAccess.get_file_as_string("res://shaders/photo.gdshader")
+	for k in PhotoMode.BASE.keys():
+		if code.find("uniform") < 0 or code.find(" %s =" % k) < 0:
+			films[k] = "shader"
+	check("front.photo_looks", films.is_empty() and is_equal_approx(PhotoMode.mm_of(PhotoMode.fov_of(50.0)), 50.0), str(films))
+
+func icon_names() -> Dictionary:
+	var out := {}
+	var src := FileAccess.get_file_as_string("res://scripts/ui_icons.gd")
+	src = src.substr(src.find("static func draw_icon"))
+	for m in RegEx.create_from_string("(?m)^\\t\\t((?:\"[a-z_0-9]+\"(?:, )?)+):").search_all(src):
+		for k in m.get_string(1).split(","):
+			out[k.strip_edges().trim_prefix("\"").trim_suffix("\"")] = true
+	return out
+
+# The camera keeps hold of the ground: what is under the pointer stays there while zooming and dragging
+func camera_feel() -> void:
+	TerrainField.set_map("default")
+	TerrainField.ensure_grid()
+	var sv := SubViewport.new()
+	sv.size = Vector2i(1280, 720)
+	root.add_child(sv)
+	var cam := SkylinesCamera.new()
+	sv.add_child(cam)
+	cam.make_current()
+	cam.snap_immediately()
+	var worst := 0.0
+	for at in [Vector2(300, 420), Vector2(980, 520), Vector2(640, 360)]:
+		for f in [0.7, 1.35]:
+			cam.distance = 500.0
+			cam.target = Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER)
+			cam.snap_immediately()
+			var g := cam.ground_at(at)
+			cam._zoom_at(at, f)
+			cam.target.y = maxf(TerrainField.WATER_LEVEL, TerrainField.sample_height(cam.target.x, cam.target.z))
+			cam.snap_immediately()
+			worst = maxf(worst, cam.unproject_position(g).distance_to(at))
+	check("camera.zoom_to_cursor", worst < 26.0, "%.1f px off" % worst)
+	cam.fly_to(Vector3(TerrainField.WORLD_CENTER + 900.0, 24.0, TerrainField.WORLD_CENTER), 300.0)
+	var far0 := cam._cur_target.distance_to(cam.target)
+	for i in range(200):
+		cam._process(0.02)
+	check("camera.flight_arrives", far0 > 500.0 and not cam.flying() and cam._cur_target.distance_to(cam.target) < 1.0 and absf(cam.current_distance() - 300.0) < 1.0)
+	cam.frozen = true
+	var y0 := cam.yaw_deg
+	var mm := InputEventMouseMotion.new()
+	mm.relative = Vector2(80, 0)
+	mm.button_mask = MOUSE_BUTTON_MASK_RIGHT
+	cam._unhandled_input(mm)
+	check("camera.frozen_ignores_hands", is_equal_approx(cam.yaw_deg, y0))
+	sv.queue_free()
 
 func ai_tools() -> void:
 	var sim := demo()

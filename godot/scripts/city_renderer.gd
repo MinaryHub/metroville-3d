@@ -92,6 +92,7 @@ var _icon_tex: Dictionary = {}
 var _road_mesh_entries: Array[Dictionary] = []
 var _overlay_mats: Dictionary = {}
 var _hover_mat: StandardMaterial3D
+var _look_mat: ShaderMaterial
 var _hover_target: GeometryInstance3D
 var _chunk_iv_mmi: MultiMeshInstance3D
 var _hover_box: MeshInstance3D
@@ -207,6 +208,10 @@ func _ready() -> void:
 	_hover_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_hover_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_hover_mat.albedo_color = Color(1.0, 0.25, 0.2, 0.45)
+	_look_mat = ShaderMaterial.new()      # looking at something is not demolishing it: a soft blue rim
+	var ls := Shader.new()
+	ls.code = "shader_type spatial;\nrender_mode unshaded, blend_add, depth_draw_never, shadows_disabled, fog_disabled;\nvoid fragment() {\n\tfloat rim = 1.0 - clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);\n\tALBEDO = vec3(0.16, 0.42, 0.62) * (0.16 + 0.62 * rim * rim) * (0.86 + 0.14 * sin(TIME * 4.0));\n}\n"
+	_look_mat.shader = ls
 
 	zone_mmi = MultiMeshInstance3D.new()
 	zone_mmi.name = "ZoneCells"
@@ -254,7 +259,7 @@ func _process(delta: float) -> void:
 	for bid in _rotors.keys():
 		var rotor: Node3D = _rotors[bid]
 		if is_instance_valid(rotor):
-			rotor.rotate_z(delta * 2.2)
+			rotor.rotate_z(delta * float(rotor.get_meta("spin", 2.2)))
 	# gentle bob of problem icons
 	var t := Time.get_ticks_msec() * 0.001
 	for bid in _icons.keys():
@@ -1296,7 +1301,7 @@ func refresh_utility_status(sim: CitySimulation) -> void:
 	var added_ribbon := 0
 	var total_orbs := 0
 	var is_pow_view := _info_mode == "power"
-	var ribbon_hw := 0.85 if is_pow_view else 0.42
+	var ribbon_hw := 0.85 if is_pow_view else 0.30     # outside the power view a working line stays discreet
 	for l in sim.util.lines:
 		if str(l["kind"]) != "power":
 			continue
@@ -1308,7 +1313,7 @@ func refresh_utility_status(sim: CitySimulation) -> void:
 		var a_top := Vector3(a.x, TerrainField.sample_height(a.x, a.z) + 27.5, a.z)
 		var b_top := Vector3(b.x, TerrainField.sample_height(b.x, b.z) + 27.5, b.z)
 		var span_len := Vector2(a.x - b.x, a.z - b.z).length()
-		var col := Color(0.04, 0.72, 1.0, 0.96) if is_pow_view else Color(0.22, 0.94, 1.0, 0.68)
+		var col := Color(0.04, 0.72, 1.0, 0.96) if is_pow_view else Color(0.30, 0.80, 1.0, 0.20)
 		if state_s == "partial":
 			col = Color(1.0, 0.68, 0.10, 0.96 if is_pow_view else 0.78)
 		elif state_s == "dead":
@@ -1336,7 +1341,7 @@ func refresh_utility_status(sim: CitySimulation) -> void:
 			var linked: bool = bool(pst.get("a_linked", false)) if end_i == 0 else bool(pst.get("b_linked", false))
 			var live_cap := Color(0.04, 0.74, 1.0, 0.98) if is_pow_view else Color(0.25, 0.98, 1.0, 0.95)
 			var b_col := live_cap if (state_s == "live" and linked) else (Color(1.0, 0.74, 0.12, 0.96) if (state_s == "partial" and linked) else Color(1.0, 0.20, 0.16, 0.98))
-			var br := (2.6 if is_pow_view else 1.8) if (not linked or state_s == "dead") else (1.8 if is_pow_view else 1.2)
+			var br := (2.6 if is_pow_view else 1.8) if (not linked or state_s == "dead") else (1.8 if is_pow_view else 0.55)
 			var bp := ep + Vector3(0.0, 1.4, 0.0)
 			(beacons[1 if state_s == "dead" or not linked else 0] as PackedFloat32Array).append_array(
 				[br, 0.0, 0.0, bp.x, 0.0, br, 0.0, bp.y, 0.0, 0.0, br, bp.z, b_col.r, b_col.g, b_col.b, b_col.a])
@@ -1364,7 +1369,7 @@ func refresh_utility_status(sim: CitySimulation) -> void:
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		var om := SphereMesh.new()
-		om.radius = 1.8 if is_pow_view else 1.15
+		om.radius = 1.8 if is_pow_view else 0.65
 		om.height = om.radius * 2.0
 		om.radial_segments = 10
 		om.rings = 6
@@ -1517,7 +1522,7 @@ static func _vis_sig(b: Dictionary) -> String:
 	if b["type"] == "landfill":
 		fill_b = int(10.0 * float(b.get("fill_amt", 0.0)) / float(CitySimulation.BUILDING_SPECS["landfill"]["gar_store"]))
 	return "%s|%s|%d|%d|%.2f|%.2f|%.2f|%.3f|%s|%s|%s|%d" % [b["type"], b["status"], int(b["level"]), int(b["style"]), float(b["w"]), float(b["d"]),
-		float(b["h"]), float(b["yaw"]), str(b["pos"]), str(b.get("hagwon", false)) + str(b.get("dspec", "")) + str(b.get("hanok", false)), str(b.get("name", "")), fill_b]
+		float(b["h"]), float(b["yaw"]), str(b["pos"]), str(b.get("hagwon", false)) + str(b.get("dspec", "")) + str(b.get("hanok", false)), str(b.get("name", "")), fill_b] + ("|%d" % int(b["gp"]["k"]) if b.has("gp") else "")
 
 func queue_building(b: Dictionary) -> void:
 	var bid: int = b["id"]
@@ -1716,7 +1721,7 @@ func add_building(b: Dictionary) -> void:
 	_bsig[b["id"]] = _vis_sig(b)
 	t = _pa("build", t)
 	if bld_vis_range > 0.0 or not shadow_proxies:
-		var vr := bld_vis_range * (1.6 if float(b["h"]) > 40.0 else 1.0)
+		var vr := bld_vis_range * (6.0 if GrandProjects.is_grand(b["type"]) else (1.6 if float(b["h"]) > 40.0 else 1.0))
 		for ch in node.get_children():
 			if ch is GeometryInstance3D:
 				var gi := ch as GeometryInstance3D
@@ -1983,7 +1988,7 @@ func _ensure_hover_box() -> void:
 	_hover_box.visible = false
 	add_child(_hover_box)
 
-func set_hover(sim: CitySimulation, bid: int, seg_id: int) -> void:
+func set_hover(sim: CitySimulation, bid: int, seg_id: int, looking: bool = false) -> void:
 	var target: GeometryInstance3D = null
 	if bid > 0:
 		target = get_building_mesh(bid)
@@ -1998,6 +2003,7 @@ func set_hover(sim: CitySimulation, bid: int, seg_id: int) -> void:
 		var hb := sim.get_building(bid)
 		if not hb.is_empty():
 			_ensure_hover_box()
+			_hover_box.material_override = _look_mat if looking else _hover_mat
 			var bp: Vector3 = hb["pos"]
 			_hover_box.position = Vector3(bp.x, bp.y + float(hb["h"]) * 0.5 + 0.3, bp.z)
 			_hover_box.rotation = Vector3(0.0, float(hb["yaw"]), 0.0)
@@ -2013,7 +2019,7 @@ func set_hover(sim: CitySimulation, bid: int, seg_id: int) -> void:
 		_hover_target.material_overlay = null
 	_hover_target = target
 	if target != null:
-		target.material_overlay = _hover_mat
+		target.material_overlay = _look_mat if looking else _hover_mat
 	elif _info_mode != "none":
 		refresh_infoview(sim)
 
@@ -2450,9 +2456,23 @@ func _ensure_event_fx() -> void:
 	_event_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_event_fx.add_child(_event_ring)
 
+# Photo mode: only the city itself, no icons, names or markers
+var overlays_on := true
+
+func set_overlays_visible(on: bool, sim: CitySimulation) -> void:
+	overlays_on = on
+	icons_root.visible = on and not map_mode
+	if _district_root != null:
+		_district_root.visible = on
+	if _util_status_root != null:
+		_util_status_root.visible = on
+	if _event_fx != null and not on:
+		_event_fx.visible = false
+	set_hover(sim, -1, -1)
+
 func update_event_beacon(sim: CitySimulation) -> void:
 	var ev: Dictionary = sim.state.get("active_event", {})
-	if ev.is_empty() or map_mode:
+	if ev.is_empty() or map_mode or not overlays_on:
 		if _event_fx != null:
 			_event_fx.visible = false
 		return

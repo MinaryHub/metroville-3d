@@ -123,6 +123,8 @@ var _staged_retap_pending: bool = false
 var _staged_press_pos: Vector2 = Vector2.ZERO
 # MV_PROFILE=1: per-section frame cost report every 5 s (--speed=N also sets the sim speed for profiling)
 var quick: QuickTools
+var photo: PhotoMode
+var fx: CityFX
 var _stroke_from := Vector2.INF      # where the press that started a road / line was
 var _no_click_until: int = 0
 var _hold_t0: int = 0
@@ -177,7 +179,7 @@ func _ready() -> void:
 	hud = SkylinesHUD.new()
 	add_child(hud)
 	hud.setup(sim)
-	cam.ui_block_check = func(pos: Vector2) -> bool: return hud != null and hud.is_pointer_over_ui(pos)
+	cam.ui_block_check = func(pos: Vector2) -> bool: return hud != null and (photo.over_ui(pos) if photo != null and photo.active else hud.is_pointer_over_ui(pos))
 	sim_lab = SimLab.new()
 	# AI city-planning assistant (EXAONE / Claude / GPT / Gemini): agent + chat panel
 	ai_agent = CityAIAgent.new()
@@ -200,6 +202,9 @@ func _ready() -> void:
 	hud.speed_changed.connect(_set_speed)
 	hud.lighting_cycled.connect(_cycle_lighting)
 	hud.new_city_requested.connect(func(): _start_new_city())
+	hud.title_requested.connect(func(): _autosave(); _show_title(true))
+	hud.council.start.found_requested.connect(_found_city)
+	hud.council.start.closed.connect(_title_closed)
 	hud.demo_requested.connect(func(): _start_demo())
 	hud.real_city_requested.connect(func(id: String): _start_real(id))
 	hud.infoview_changed.connect(_set_infoview)
@@ -223,6 +228,18 @@ func _ready() -> void:
 	quick = QuickTools.new()
 	add_child(quick)
 	quick.setup(self)
+	photo = PhotoMode.new()
+	add_child(photo)
+	photo.setup(self)
+	hud.photo_requested.connect(photo.open)
+	for it in [["발전 계획", "트리 점수 정책 성장", "도시를 어떤 방향으로 키울지 고릅니다 (G)", "milestone", func(): hud.goals.open(0)],
+			["국책 사업", "랜드마크 대관람차 왕궁 우주센터 핵융합 돔 온실 타워", "도시의 상징이 될 큰 공사 (K)", "crane", func(): hud.goals.open(1)],
+			["업적", "도전 과제 트로피 배지", "지금까지 이룬 일 (J)", "trophy", func(): hud.goals.open(2)],
+			["성적표 · 도시 순위", "등급 라이벌 평가", "분기마다 시장을 평가합니다", "chart", func(): hud.goals.open(3)],
+			["오늘의 도전", "데일리 과제 별점", "날마다 새로운 조건", "dice", func(): hud.council.start.open_page("daily")],
+			["새 도시", "시작 처음부터 난이도 지형", "지형과 난이도를 골라 새로 시작", "crane", func(): hud.council.start.open_page("new")],
+			["사진 모드", "카메라 스크린샷 필터 촬영", "단추를 치우고 사진을 찍습니다 (F8)", "camera", photo.open]]:
+		quick.add_item(it[0], it[1], it[2], it[3], it[4])
 	_load_controls()
 	hud.controls_changed.connect(_on_controls_changed)
 	hud.keys_requested.connect(quick.show_keys)
@@ -305,6 +322,9 @@ func _ready() -> void:
 	add_child(audio)
 	hud.audio = audio
 	hud.sync_audio()
+	fx = CityFX.new()
+	add_child(fx)
+	fx.setup(sim, renderer, cam, audio, is_mobile())
 	hud.ui_clicked.connect(func(): audio.play("click"))
 	undo.committed.connect(_on_action_sound)
 	sim.notify.connect(func(_t, k): if k == "error" and not sim.quiet: audio.play("error"))
@@ -355,6 +375,11 @@ func _ready() -> void:
 	sim.issue_closed.connect(func(): _city_owned = true)
 	sim.mayor_dismissed.connect(func(): hud.refresh_telemetry(sim))
 	undo.committed.connect(func(_a = null, _b = null, _c = null): _city_owned = true)
+	hud.model_builder = renderer.B
+	hud.goals.bind(sim)
+	hud.goals.go_requested.connect(_go_to)
+	hud.goals.pick_site_requested.connect(_pick_grand_site)
+	hud.goals.cheer.connect(func(kind): if not _booting: audio.play({"award": "award", "grade": "coin"}.get(kind, "milestone")))
 	hud.council.continue_requested.connect(_continue_game)
 	hud.council.closed_start.connect(func(): hud.refresh_telemetry(sim))
 	sim.zones_changed.connect(func(): if _map_mode: renderer.refresh_tiles(sim))
@@ -394,7 +419,7 @@ func _ready() -> void:
 	_after_boot(boot_extra)
 	# scripted runs (screenshots, --map=...) go straight into the city
 	if boot_extra.has("title") and (OS.get_cmdline_user_args().is_empty() or "--title" in OS.get_cmdline_user_args()):
-		hud.council.show_start()
+		_show_title()
 	await _end_loading(_load_gen)
 	print("STARTUP_MS terrain=%d total=%d (%s)" % [t_terrain - t_start, Time.get_ticks_msec() - t_start, GameVersion.display()])
 	_parse_cli_screenshot_args()
@@ -415,6 +440,7 @@ func _boot_world() -> Dictionary:
 	match act:
 		"new", "tutorial":
 			sim.new_city()
+			GameModes.apply_pending(sim)
 			return {"action": act}
 	if RealCities.is_real():
 		RealCities.build(sim)
@@ -542,7 +568,8 @@ func _setup_rain() -> void:
 
 # Weather & seasons on top of the time-of-day lighting
 func _update_weather(delta: float) -> void:
-	RenderingServer.global_shader_parameter_set("season", sim.season_factors())
+	RenderingServer.global_shader_parameter_set("season", photo.season(sim.season_factors()))
+	RenderingServer.global_shader_parameter_set("city_glow", clampf(sim.perk("glow"), 0.0, 1.0))
 	var lvl: float = sim.state["flood_level"]
 	flood_mi.visible = lvl > 0.05
 	flood_mi.position.y = lvl - 0.03
@@ -560,7 +587,13 @@ func _update_weather(delta: float) -> void:
 
 # Best results are kept per scenario (★ 1-3), outside the city saves
 func _on_scenario_finished(won: bool, text: String) -> void:
-	if won:
+	if won and str(sim.state["scenario"]) == "daily":
+		var n := GameModes.stars(sim)
+		var date := str(sim.state["daily"].get("date", GameModes.today()))
+		var fresh := GameModes.store_daily(date, n, int(sim.state["day"]) - int(sim.state["sc_start"]))
+		var run := GameModes.streak(GameModes.today())
+		text += "\n\n%s%s\n%s%s" % [ScenarioRecords.stars_text(n), "  최고 기록!" if fresh else "", "\n".join(GameModes.star_lines(sim)), "\n%d일 연속 성공!" % run if run > 1 else ""]
+	elif won:
 		var id := str(sim.state["scenario"])
 		var ev := ScenarioRecords.evaluate(sim)
 		var better := ScenarioRecords.record(id, int(ev["stars"]), int(ev["days"]))
@@ -570,13 +603,61 @@ func _on_scenario_finished(won: bool, text: String) -> void:
 # Start screen: "이어하기" loads the newest save; if that fails the screen comes back
 func _continue_game(slot: String) -> void:
 	hud.council.hide_start()
-	if _load_slot(slot) != "":
-		hud.council.show_start()
+	var err := _load_slot(slot)
+	if err != "":
+		_show_title()
+		hud.council.start.notice("불러오지 못했습니다: %s" % err)
+
+# The title screen turns around the city in the evening light (StartUI moves the camera)
+var _title_light := -1
+
+func _show_title(running: bool = false) -> void:
+	_cancel_draw()
+	hud.reset_tools()
+	hud.close_panels()
+	hud.close_inspector()
+	_set_infoview("none")
+	hud.set_active_infoview("none")
+	# the skyline is the star: tall buildings pull the centre towards them
+	var c := Vector3.ZERO
+	var w := 0.0
+	for b in sim.buildings:
+		if b["zoned"] and float(b["h"]) > 12.0:
+			var k := pow(float(b["h"]), 2.5)
+			c += (b["pos"] as Vector3) * k
+			w += k
+	hud.council.start.center = c / w if w > 0.0 else Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER)
+	if _title_light < 0:
+		_title_light = int(_light_mode)
+	_light_mode = LightPreset.SUNSET
+	_apply_lighting()
+	cam.frozen = true
+	renderer.set_overlays_visible(false, sim)
+	hud.council.start.show_title(running)
+
+func _title_closed() -> void:
+	cam.frozen = false
+	renderer.set_overlays_visible(true, sim)
+	cam.shift = 0.0
+	if _title_light >= 0:
+		_light_mode = _title_light as LightPreset
+		_title_light = -1
+		_apply_lighting()
+		cam.set_downtown_view()
+
+# A city of the player's choosing: terrain, difficulty and name
+func _found_city(opts: Dictionary) -> void:
+	GameModes.pending = opts
+	var m := str(opts.get("map", "default"))
+	if TerrainField.map_id != m:
+		_switch_map(m, "new")
+	else:
+		_start_new_city(true)
 
 # Example cities the player only looked at must not overwrite the autosave of a real game
 func _autosave() -> void:
 	_autosave_t = 0.0
-	if _busy or sim == null or hud == null or hud.council.start_screen.visible:
+	if _busy or sim == null or hud == null or hud.council.start_screen.visible or photo.active:
 		return
 	if not _city_owned and _city_sig() == _boot_sig:
 		return
@@ -603,7 +684,7 @@ func _start_scenario(id: String) -> void:
 	sim.start_scenario(id)
 	_mark_city(true)
 	_set_speed(1.0)
-	if CitySimulation.scenario_def(id)["base"] == "new":
+	if str(sim.scenario_now().get("base", "new")) == "new":
 		cam.target = Vector3(TerrainField.WORLD_CENTER - 175.0, 24.0, TerrainField.WORLD_CENTER + 200.0)
 		cam.distance = 420.0
 		cam.pitch_deg = 42.0
@@ -695,8 +776,8 @@ func _on_tutorial_action(action_id: String) -> void:
 		"open_policy":
 			hud.open_panel_by_key("policy")
 
-func _start_new_city() -> void:
-	if TerrainField.map_id != "default":
+func _start_new_city(here: bool = false) -> void:
+	if TerrainField.map_id != "default" and not here:
 		_switch_map("default", "new")
 		return
 	_cancel_draw()
@@ -704,8 +785,10 @@ func _start_new_city() -> void:
 	hud.show_inspector({})
 	renderer.clear_tutorial_beacon()
 	sim.new_city()
+	GameModes.apply_pending(sim)
 	_mark_city(true)
 	_set_speed(1.0)
+	hud.refresh_telemetry(sim)
 	cam.target = Vector3(TerrainField.WORLD_CENTER - 175.0, 24.0, TerrainField.WORLD_CENTER + 200.0)
 	cam.distance = 340.0
 	cam.pitch_deg = 40.0
@@ -733,6 +816,41 @@ func _focus_event(pos: Vector3, bid: int) -> void:
 		if not b.is_empty():
 			_clear_route_view()
 			hud.show_inspector(b)
+
+# Where a tip or a banner leads: a tool, an info view, a window, a place (CityAdvisor, GoalsUI)
+func _go_to(go: Dictionary) -> void:
+	if go.is_empty() or _busy:
+		return
+	hud.close_panels()
+	if go.has("goals"):
+		hud.goals.open(int(go["goals"]))
+		return
+	if go.has("panel"):
+		hud.open_panel_by_key(go["panel"])
+		return
+	if go.has("tool"):
+		quick.open_item(go["tool"][0], go["tool"][1], int(go["tool"][2]))
+	if go.has("iv"):
+		hud.set_active_infoview(go["iv"])
+		_set_infoview(go["iv"])
+	if go.has("pos") and go["pos"] is Vector3:
+		if int(go.get("bid", -1)) > 0:
+			_focus_event(go["pos"], int(go["bid"]))
+			var b := sim.get_building(int(go["bid"]))
+			if not b.is_empty() and GrandProjects.is_grand(b["type"]):
+				cam.fly_to(b["pos"], GrandModels.top_of(b["type"]) * 1.4 + float(b["w"]) * 1.8)
+		else:
+			_stop_follow(false)
+			cam.fly_to(go["pos"], clampf(cam.distance, 160.0, 420.0))
+
+# A national project: its site is chosen on the map like that of any other building
+func _pick_grand_site(btype: String) -> void:
+	hud.reset_tools()
+	hud.begin_external_tool("build", btype)
+	_on_tool_selected("build", btype)
+	hud.toast("%s — 지을 자리를 %s (R: 회전 · Esc: 취소)" % [GrandProjects.name_of(btype), "두드리고 ✓로 확정하세요" if hud._touch_ui else "클릭하세요"])
+	if cam.distance < 420.0:
+		cam.fly_to(cam.target, 520.0)
 
 func _select_vehicle(v: Dictionary) -> void:
 	_stop_follow(false)
@@ -1022,6 +1140,13 @@ func _execute_placement(pos: Vector3) -> void:
 		_staged_active = false
 		_staged_pos = Vector3.INF
 		renderer.hide_ghost()
+		QuickTools.buzz()
+		if _tool in ["build", "relocate"]:
+			var ds: Dictionary = CitySimulation.BUILDING_SPECS.get(_sub, {})
+			fx.dust(pos, maxf(float(ds.get("w", 24.0)), float(ds.get("d", 24.0))))
+		if _tool == "build" and GrandProjects.is_grand(_sub):   # there is only one of each
+			hud.reset_tools()
+			hud.goals.refresh(sim)
 	_after_undoable()
 	_sync_touch_context()
 
@@ -1182,7 +1307,12 @@ func _process(delta: float) -> void:
 		audio.update_ambience(cam.distance, float(sim.state["time_hours"]), clampf(float(sim.vehicles.size()) / 160.0, 0.0, 1.0), _speed_mult <= 0.0)
 	var near_r := clampf((cpos.y - TerrainField.sample_height(cpos.x, cpos.z)) * 2.0 + 350.0, 450.0, 1400.0)
 	sim.pose_near_r2 = near_r * near_r
-	sim.step_frame(delta, 0.0 if hud.council.holds_time() else _speed_mult)
+	if hud.council.start.title:
+		hud.council.start.tick(delta, cam)
+	if hud.council.start.title or (photo.active and photo.flow):
+		sim.step_title(minf(delta, 0.1))
+	photo.update(delta)
+	sim.step_frame(delta, 0.0 if photo.active or hud.council.holds_time() else _speed_mult)
 	pt = _pmark("sim", pt)
 	renderer.sync_vehicles(sim)
 	pt = _pmark("vehicles", pt)
@@ -1196,7 +1326,7 @@ func _process(delta: float) -> void:
 			if vp != Vector3.INF:
 				cam.target = vp + Vector3(0, 2.0, 0)
 	var sel_ped_id: int = _follow_ped_id if _follow_ped_id > 0 else (_route_id if _route_mode == "citizen" else -1)
-	renderer.update_ambient(delta * maxf(_speed_mult, 0.0), sim.roads, sel_ped_id)
+	renderer.update_ambient(delta * ((1.0 if photo.flow else 0.0) if photo.active else maxf(_speed_mult, 0.0)), sim.roads, sel_ped_id)
 	if _follow_ped_id > 0:
 		var fp := renderer.find_pedestrian(_follow_ped_id)
 		if fp.is_empty():
@@ -1217,7 +1347,8 @@ func _process(delta: float) -> void:
 			_route_refresh_t = 0.0
 			_refresh_route_view()
 	pt = _pmark("ambient", pt)
-	_vis_hours = fmod(_vis_hours + delta * _speed_mult * 24.0 / 480.0, 24.0)
+	if not photo.active:
+		_vis_hours = fmod(_vis_hours + delta * _speed_mult * 24.0 / 480.0, 24.0)
 	_cloud_t += delta * 0.004 * (0.5 + _speed_mult)
 	# Clouds and their shadows drift together (a global: changing the sky material itself would re-render its cube map)
 	RenderingServer.global_shader_parameter_set("cloud_offset", Vector2(_cloud_t * 0.9, _cloud_t * 0.32))
@@ -1239,6 +1370,7 @@ func _process(delta: float) -> void:
 	world_env.environment.fog_density = (0.00006 if _quality >= 2 else 0.00011) * clampf(1800.0 / maxf(cd, 1.0), 0.25, 1.0) \
 		* (1.0 + 3.0 * pm_f + 1.5 * float(sim.state["rain"]))
 	_update_weather(delta)
+	fx.update(delta, renderer._night, not photo.active or photo.flow, _quality >= 1)
 	cam_attr.dof_blur_far_distance = cd * 2.4 + 260.0
 	cam_attr.dof_blur_far_transition = cd * 1.8 + 200.0
 
@@ -1964,6 +2096,9 @@ func _update_road_hover() -> void:
 
 # Esc, the touch "cancel" button and Android back: undo the innermost thing that is open
 func _cancel_action() -> bool:
+	if photo.active:
+		photo.close()
+		return true
 	if quick.cancel():
 		return true
 	if hud.close_confirm():
@@ -2032,6 +2167,9 @@ func _input(event: InputEvent) -> void:
 			_end_drag_action()
 
 func _unhandled_input(event: InputEvent) -> void:
+	if photo.active:
+		photo.handle(event)
+		return
 	if _busy or hud.council.blocks_input():
 		return
 	if event is InputEventScreenTouch:
@@ -2116,6 +2254,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_C: quick.eyedropper(_mouse_pos)
 			KEY_F: _focus_selected()
 			KEY_F10: quick.show_keys()
+			KEY_F8: photo.open()
+			KEY_G: hud.goals.toggle(0)
+			KEY_K: hud.goals.toggle(1)
+			KEY_J: hud.goals.toggle(2)
 			KEY_SPACE: _set_speed(0.0 if _speed_mult > 0.0 else 1.0)
 			KEY_1: _set_speed(1.0)
 			KEY_2: _set_speed(2.5)
@@ -2493,7 +2635,7 @@ func _inspect_hover(delta: float) -> void:
 		_hover_since = Time.get_ticks_msec()
 		hud.hide_tooltip()
 		if bid > 0:
-			renderer.set_hover(sim, bid, -1)
+			renderer.set_hover(sim, bid, -1, true)
 		else:
 			renderer.clear_hover(sim)
 	elif bid > 0 and Time.get_ticks_msec() - _hover_since > 320:
@@ -2574,6 +2716,10 @@ func _road_click() -> void:
 
 # One effect per recorded player action
 func _on_action_sound(label: String, new_segs: int, new_blds: int) -> void:
+	var cost := int(undo.steps[-1].get("cost", 0)) if not undo.steps.is_empty() else 0
+	if cost != 0 and _hover_world != Vector3.INF and fx != null and not GameModes.creative(sim):
+		hud.money_told = true
+		fx.float_text(_hover_world, "%s₩%s" % ["-" if cost > 0 else "+", CitySimulation._fmt(absi(cost))], Color(1.0, 0.86, 0.45) if cost > 0 else Color(0.55, 0.95, 0.60))
 	if label.contains("철거"):
 		audio.play("bulldoze")
 	elif label.begins_with("용도지역"):
@@ -3633,6 +3779,7 @@ func _apply_quality(q: int, save: bool) -> void:
 	sun_light.shadow_blur = 1.3 if q >= 2 else 1.0
 	renderer.set_street_light_budget([0, 16, 48, 96][q])
 	renderer.B.particles_enabled = q >= 1
+	var prev_greens := [renderer.greens.radius, renderer.greens.density, renderer.greens.cars, renderer.greens.lite]
 	var prev_sig := "%s|%d|%s|%s|%.2f|%s|%.0f|%.0f|%s" % [renderer.batched_roads, renderer.road_detail, renderer.B.mobile_simple, renderer.B.no_labels, renderer.forest_scale, renderer.shadow_proxies, renderer.road_vis_range, renderer.bld_vis_range, renderer.B.leaf_cards]
 	sun_light.shadow_enabled = true
 	renderer.shadow_proxies = true
@@ -3692,6 +3839,8 @@ func _apply_quality(q: int, save: bool) -> void:
 		hud.toast("그래픽 품질: %s" % QUALITY_NAMES[q])
 	if prev_sig != new_sig and sim != null and not _busy and not _booting:
 		_rebuild_for_quality()
+	elif prev_greens != [renderer.greens.radius, renderer.greens.density, renderer.greens.cars, renderer.greens.lite] and sim != null and not _booting:
+		renderer.greens.reset()
 
 # Phones render with the Compatibility (OpenGL ES) renderer on a small, hot, battery-powered GPU with a
 # 2.5K+ panel. The biggest wins: draw the 3D scene at a fraction of the panel resolution (the UI stays sharp),
@@ -4454,6 +4603,16 @@ func _parse_cli_screenshot_args() -> void:
 				_set_infoview("landvalue")
 			"--preset=zoning":
 				hud.select_tool_external("zoning")
+			"--preset=grand", "--preset=wonders":
+				ShotPresets.apply(self, arg)
+			"--preset=photo":
+				ShotPresets.photo(self)
+			"--preset=fx":
+				ShotPresets.effect(self, OS.get_environment("MV_FX").split(":")[0], float(OS.get_environment("MV_FX").split(":")[1]))
+			"--preset=title", "--preset=titlenew", "--preset=titledaily", "--preset=titlescenario", "--preset=newcard":
+				ShotPresets.title(self, arg)
+			"--preset=goals0", "--preset=goals1", "--preset=goals2", "--preset=goals3", "--preset=goalscard", "--preset=goalsbanner":
+				ShotPresets.goals(self, arg)
 			"--preset=newcity":
 				_start_new_city()
 				hud.select_tool_external("roads")

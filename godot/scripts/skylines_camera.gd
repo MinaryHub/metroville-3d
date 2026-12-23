@@ -51,6 +51,8 @@ var _fly_len: float = 0.6
 var _fly_from: Array = []
 var _fly_hump: float = 0.0
 var shake: float = 0.0               # metres of tremor (big completions), dies away by itself
+var shift: float = 0.0               # moves the subject aside by this share of the distance (title screen)
+var roll: float = 0.0                # degrees, photo mode
 
 const MIN_DIST: float = 24.0
 const MAX_DIST: float = 11000.0
@@ -508,11 +510,11 @@ func _process(delta: float) -> void:
 	_apply_transform()
 	if shake > 0.01:
 		var t := Time.get_ticks_msec() * 0.001
-		h_offset = sin(t * 47.0) * shake
+		h_offset = sin(t * 47.0) * shake - shift * _cur_dist
 		v_offset = sin(t * 61.0 + 1.3) * shake
 		shake *= exp(-3.2 * delta)
-	elif h_offset != 0.0 or v_offset != 0.0:
-		h_offset = 0.0
+	elif h_offset != 0.0 or v_offset != 0.0 or shift != 0.0:
+		h_offset = -shift * _cur_dist
 		v_offset = 0.0
 
 func _apply_transform() -> void:
@@ -530,6 +532,8 @@ func _apply_transform() -> void:
 		pos.y = gh
 	global_position = pos
 	look_at(_cur_target, Vector3.UP)
+	if roll != 0.0:
+		rotate_object_local(Vector3.BACK, deg_to_rad(roll))
 
 func current_distance() -> float:
 	return _cur_dist

@@ -59,6 +59,10 @@ city_night={
 "type": "float",
 "value": 0.0
 }
+city_glow={
+"type": "float",
+"value": 0.0
+}
 
 cloud_offset={
 "type": "vec2",

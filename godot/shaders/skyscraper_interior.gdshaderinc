@@ -309,6 +309,17 @@ void fragment() {
 		// soft contact darkening at the foot of the wall and under the cornice
 		albedo *= v_dim.y > 0.0 ? mix(0.62, 1.0, smoothstep(0.0, 2.6, up_m)) : 1.0;
 		albedo *= mix(0.82, 1.0, smoothstep(0.0, 1.4, wall_h - up_m));
+		// 야간 경관 조명: tall walls washed from below, a line of light around the crown and up the corners
+		if (city_glow * city_night > 0.02 && wall_h > 26.0 && wall_w > 0.5) {
+			float pick = fract(seed * 2.37 + 0.13);
+			vec3 hue = 0.55 + 0.45 * cos(6.2831 * (vec3(0.0, 0.33, 0.67) + pick));
+			hue = mix(hue, vec3(1.0, 0.80, 0.52), step(0.55, fract(seed * 5.1)));
+			float top_m = wall_h - up_m;
+			float crown = smoothstep(0.5, 0.9, top_m) * (1.0 - smoothstep(1.9, 2.6, top_m)) + 0.45 * exp(-max(top_m - 1.8, 0.0) / 7.0);
+			float corner = (1.0 - smoothstep(0.35, 0.75, min(UV.x, 1.0 - UV.x) * wall_w)) * step(fract(seed * 3.7), 0.5);
+			float foot = exp(-up_m / 15.0) * step(0.0, v_dim.y);
+			emission += hue * (crown * 1.25 + corner * 0.9 + foot * 0.42) * city_night * city_glow;
+		}
 		if (abandoned > 0.5) {
 			albedo *= vec3(0.55, 0.52, 0.48) * (0.6 + 0.4 * r1);
 			emission *= 0.08;

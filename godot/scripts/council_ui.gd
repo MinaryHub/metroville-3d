@@ -8,12 +8,9 @@ signal continue_requested(slot: String)
 signal closed_start
 
 var hud: SkylinesHUD
+var start: StartUI                 # title screen, new city, challenge of the day
 var start_screen: Control
-var _start_card: PanelContainer
 var _continue_btn: Button
-var _continue_info: Label
-var _continue_slot := ""
-var _start_sc_btns := {}
 var issue_modal: PanelContainer
 var _issue_title: Label
 var _issue_desc: Label
@@ -79,6 +76,9 @@ func blocks_input() -> bool:
 
 # Esc / Android back. True when the key was used here
 func cancel() -> bool:
+	if start_screen.visible:
+		start.back()
+		return true
 	if blocks_input():
 		return true
 	if issue_modal.visible:
@@ -270,52 +270,12 @@ func _open_menu(tab: int) -> void:
 # Start screen
 # ---------------------------------------------------------------------------
 func _build_start_screen() -> void:
-	start_screen = ColorRect.new()
-	(start_screen as ColorRect).color = Color(0.02, 0.04, 0.08, 0.55)
-	start_screen.set_anchors_preset(Control.PRESET_FULL_RECT)
-	start_screen.mouse_filter = Control.MOUSE_FILTER_STOP
-	start_screen.z_index = 48
-	start_screen.visible = false
-	hud._root.add_child(start_screen)
-	_start_card = hud._panel(Color(0.05, 0.08, 0.14, 0.95), 16, 20)
-	_start_card.set_anchors_preset(Control.PRESET_CENTER)
-	_start_card.offset_left = -370; _start_card.offset_right = 370; _start_card.offset_top = -225; _start_card.offset_bottom = 225
-	start_screen.add_child(hud._reg(_start_card))
-	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 10)
-	_start_card.add_child(vb)
-	vb.add_child(hud._label("Metroville 3D", 30, Color(0.80, 0.93, 1.0)))
-	vb.add_child(hud._label("도로를 깔고, 구역을 나누고, 시민의 도시를 운영하세요", 13, SkylinesHUD.TEXT_DIM))
-	var cols := HBoxContainer.new()
-	cols.add_theme_constant_override("separation", 22)
-	cols.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vb.add_child(cols)
-	var left := VBoxContainer.new()
-	left.add_theme_constant_override("separation", 8)
-	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cols.add_child(left)
-	var right := VBoxContainer.new()
-	right.add_theme_constant_override("separation", 6)
-	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cols.add_child(right)
-	_continue_btn = _button("이어하기", SkylinesHUD.ACCENT, Vector2(330, 52), func(): continue_requested.emit(_continue_slot))
-	_continue_btn.add_theme_font_size_override("font_size", 18)
-	left.add_child(_continue_btn)
-	_continue_info = _wrap_label("", 12, SkylinesHUD.TEXT_DIM)
-	left.add_child(_continue_info)
-	left.add_child(_button("튜토리얼 (처음 하는 분께 추천)", Color(0.46, 0.34, 0.06), Vector2(330, 42), func(): hide_start(); hud.tutorial_requested.emit()))
-	left.add_child(_button("새 도시 시작 (₩%s)" % SkylinesHUD._fmt_num(CitySimulation.START_MONEY), Color(0.08, 0.40, 0.30), Vector2(330, 42), func(): hide_start(); hud.new_city_requested.emit()))
-	left.add_child(_button("예시 도시 둘러보기", SkylinesHUD.BTN_BG, Vector2(330, 38), hide_start))
-	left.add_child(_button("저장 목록 · 실제 도시 · 설정", SkylinesHUD.BTN_BG, Vector2(330, 38), func(): hide_start(); _open_menu(0)))
-	right.add_child(hud._label("시나리오", 14, Color(0.70, 0.88, 1.0)))
-	for sc in CitySimulation.SCENARIOS:
-		var sid: String = sc["id"]
-		var b := _button("", Color(0.12, 0.22, 0.34), Vector2(330, 44), func(): hide_start(); hud.scenario_requested.emit(sid))
-		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.tooltip_text = sc["brief"]
-		right.add_child(b)
-		_start_sc_btns[sid] = b
-	vb.add_child(hud._label(GameVersion.display(), 11, Color(0.5, 0.6, 0.7)))
+	start = StartUI.new()
+	start.build(hud)
+	start_screen = start.root
+	_continue_btn = start.continue_btn
+	start.continue_requested.connect(func(slot): continue_requested.emit(slot))
+	start.closed.connect(func(): closed_start.emit())
 
 static func scenario_caption(sc: Dictionary) -> String:
 	var rec := ScenarioRecords.best(sc["id"])
@@ -323,18 +283,7 @@ static func scenario_caption(sc: Dictionary) -> String:
 		"미도전" if rec.is_empty() else "%s 최단 %d일" % [ScenarioRecords.stars_text(int(rec["stars"])), int(rec["days"])]]
 
 func show_start() -> void:
-	var newest := SaveSystem.latest()
-	_continue_slot = str(newest.get("slot", ""))
-	_continue_btn.visible = _continue_slot != ""
-	_continue_info.visible = _continue_btn.visible
-	if _continue_btn.visible:
-		_continue_info.text = "%s · 인구 %s명 · %d일차 · %s" % [newest.get("city", "?"), SkylinesHUD._fmt_num(int(newest.get("population", 0))), int(newest.get("day", 0)), hud.saved_at_text(int(newest["saved_at"]))]
-	for sc in CitySimulation.SCENARIOS:
-		(_start_sc_btns[sc["id"]] as Button).text = scenario_caption(sc)
-	start_screen.visible = true
-	hud.fit_now(_start_card)
+	start.show_title()
 
 func hide_start() -> void:
-	if start_screen.visible:
-		start_screen.visible = false
-		closed_start.emit()
+	start.close()

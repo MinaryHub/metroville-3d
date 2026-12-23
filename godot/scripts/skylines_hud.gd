@@ -14,6 +14,8 @@ signal bulldoze_building_requested(bid: int)
 signal event_clicked(pos: Vector3, bid: int)
 signal view_preset_requested(preset: String)
 signal new_city_requested
+signal title_requested
+signal photo_requested
 signal demo_requested
 signal real_city_requested(id: String)
 signal quality_changed(level: int)
@@ -128,6 +130,8 @@ var _map_import_dialog: FileDialog
 var _dist_ord_sliders := {}
 var _dist_ord_labels := {}
 var council: CouncilUI            # start screen, city issues, petitions, fiscal crisis
+var goals: GoalsUI                # growth plan, national projects, achievements, ranking and the "next steps" card
+var model_builder: BuildingBuilder  # for the turning model in the goals window (set by the game)
 var _sc_menu_btns := {}
 var _result_retry: Button
 var _renov_lbl: Label
@@ -633,7 +637,8 @@ func refresh_telemetry(sim: CitySimulation) -> void:
 	var pk_tag := (" · " + pk) if pk != "평시" else ""
 	var ev_d: Dictionary = s.get("active_event", {})
 	var ev_tag := (" · " + str(ev_d.get("title", "")).split("·")[0].strip_edges()) if not ev_d.is_empty() else ""
-	_lbl_date.text = "%s · %s · %02d:%02d%s%s" % [sim.date_string(), sim.season_name(), hh, mm, pk_tag, ev_tag]
+	_lbl_date.text = "%s · %02d:%02d%s" % [sim.date_string(), hh, mm, pk_tag]
+	_lbl_date.tooltip_text = "%s · %s · %02d:%02d%s%s" % [sim.date_string(), sim.season_name(), hh, mm, pk_tag, ev_tag]
 	if compact:
 		var ds: String = sim.date_string()
 		_lbl_date.text = "%s · %02d:%02d" % [ds.substr(ds.find("년") + 1).strip_edges(), hh, mm]
@@ -649,10 +654,17 @@ func refresh_telemetry(sim: CitySimulation) -> void:
 		_refresh_stats(sim)
 	refresh_scenario(sim)
 	council.refresh(sim)
+	goals.refresh(sim)
 	if _policy_panel.visible:
 		_refresh_policies()
-	_lbl_pop.text = _fmt_num(s["population"])
-	_lbl_money.text = "₩" + _fmt_num(s["treasury"])
+	_roll_to("pop", float(s["population"]))
+	_roll_to("money", float(s["treasury"]))
+	_money_moved(sim)
+	if _lbl_pop_d != null:
+		var ph: Array = s["pop_history"]
+		var dp := int(s["population"]) - int(ph[-1]) if not ph.is_empty() else 0
+		_lbl_pop_d.text = "" if dp == 0 else "%s%s" % ["▲" if dp > 0 else "▼", _fmt_num(absi(dp))]
+		_lbl_pop_d.add_theme_color_override("font_color", Color(0.45, 0.92, 0.55) if dp > 0 else Color(1.0, 0.55, 0.50))
 	var net: int = s["daily_net"]
 	_lbl_income.text = "%s₩%s/일" % ["+" if net >= 0 else "", _fmt_num(net)]
 	_lbl_income.add_theme_color_override("font_color", Color(0.45, 0.92, 0.55) if net >= 0 else Color(1.0, 0.45, 0.42))
@@ -897,6 +909,7 @@ func _process(_delta: float) -> void:
 	if vp != _resp_vp and vp.x > 10.0 and vp.y > 10.0:
 		_resp_vp = vp
 		_fit_responsive_panels(vp)
+	_roll_step(_delta)
 	if _touch_bar != null:
 		_touch_bar.visible = _touch_ui and _cur_tool != "inspect" and not _has_blocking_panel_open()
 	if _news_cc != null and (vp.x != _news_vp_w or Engine.get_process_frames() % 60 == 0):
@@ -1011,6 +1024,10 @@ func _fit_responsive_panels(vp: Vector2) -> void:
 		_insp.offset_bottom = insp_c + insp_h * 0.5
 		if _insp_scroll != null:
 			_insp_scroll.custom_minimum_size.y = maxf(70.0, insp_h - 150.0)
+	if goals != null:
+		goals.fit(vp)
+	if council != null:
+		council.start.fit(vp)
 	_sync_tray_scroll_size(vp)
 
 func _fit_panel(p: Control, vp: Vector2) -> void:
@@ -1095,6 +1112,8 @@ func _build_ui() -> void:
 	_build_confirm_modal()
 	council = CouncilUI.new()
 	council.build(self)
+	goals = GoalsUI.new()
+	goals.build(self)
 
 	_tooltip = _panel(Color(0.04, 0.07, 0.11, 0.95), 6, 7)
 	_tooltip.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1198,10 +1217,23 @@ func _build_confirm_modal() -> void:
 	brow.add_child(_confirm_ok)
 
 # One top-row button. On phones only the `primary` ones stay in the row, the rest go to the 더보기 panel by name
+# Names under the icons of the top row (there is only room for two or three letters)
+const TOP_NAMES := {"정보 뷰": "정보", "예산 · 세금": "예산", "도시 목표": "목표", "도시 등급": "등급", "도시 통계": "통계", "대중교통 노선": "노선", "지도 · 토지": "지도",
+	"AI 비서": "AI", "시뮬레이터": "실험", "실행 취소": "취소", "다시 실행": "다시", "시간대 조명": "조명", "광역 · 도심 뷰": "시점"}
+
 func _top_btn(row: Control, icon: String, title: String, tip: String, primary: bool, cb: Callable, bg: Color = BTN_BG) -> Button:
 	if not compact or primary:
-		var sz := Vector2(50, 48) if compact else Vector2(44, 44)
+		var sz := Vector2(50, 48) if compact else Vector2(44, 50)
 		var b := _icon_btn(icon, sz, tip, bg)
+		if not compact:
+			var ic: Control = b.get_child(0)
+			ic.offset_left = 10; ic.offset_right = -10
+			ic.offset_top = 6; ic.offset_bottom = -20
+			var cap := _label(TOP_NAMES.get(title, title), 10, Color(0.88, 0.93, 0.98))
+			cap.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+			cap.offset_top = -19; cap.offset_bottom = -3
+			cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			b.add_child(cap)
 		b.pressed.connect(cb)
 		row.add_child(b)
 		return b
@@ -1273,6 +1305,7 @@ func _build_top_left() -> void:
 	_root.add_child(_reg(hb))
 	_tut_targets["infoview"] = _top_btn(hb, "eye", "정보 뷰", "정보 뷰 (I)", true, func(): _toggle_panel(_iv_panel), Color(0.06, 0.40, 0.62))
 	_tut_targets["econ"] = _top_btn(hb, "money", "예산 · 세금", "예산 · 세금 (F1)", true, func(): _toggle_panel(_econ_panel))
+	_top_btn(hb, "trophy", "도시 목표", "도시 목표: 발전 계획(G) · 국책 사업(K) · 업적(J) · 성적표와 순위", false, func(): goals.toggle(goals.tab), Color(0.46, 0.34, 0.06))
 	_top_btn(hb, "milestone", "도시 등급", "도시 등급 (F2)", false, func(): _toggle_panel(_ms_panel))
 	_tut_targets["stats"] = _top_btn(hb, "chart", "도시 통계", "도시 통계: 인구 구조·집값·환경 (F3)", false, func(): _toggle_panel(_stats_panel))
 	_tut_targets["policy"] = _top_btn(hb, "policy", "정책", "정책 (P)", false, func(): _toggle_panel(_policy_panel))
@@ -1343,6 +1376,7 @@ func _build_top_right() -> void:
 	_btn_light = _top_btn(hb, "sun", "시간대 조명", "조명: 주간 (L)", false, func(): lighting_cycled.emit())
 	_btn_view = _top_btn(hb, "view", "광역 · 도심 뷰", "광역 뷰 / 도심 뷰 (V)", false, toggle_view_preset)
 	if compact:
+		_top_btn(hb, "camera", "사진 모드", "단추를 치우고 사진을 찍습니다", false, func(): photo_requested.emit(), Color(0.30, 0.20, 0.48))
 		_btn_more = Button.new()
 		_btn_more.text = "더보기"
 		_btn_more.custom_minimum_size = Vector2(76, 48)
@@ -1405,6 +1439,16 @@ func _build_dock() -> void:
 	kpi.size_flags_vertical = Control.SIZE_SHRINK_CENTER if compact else Control.SIZE_FILL
 	(_strip if compact else hb).add_child(kpi)
 	_lbl_pop = _kpi_row(kpi, "res", Color(0.45, 0.85, 1.0), "인구")
+	if not compact:
+		var ph := HBoxContainer.new()
+		ph.add_theme_constant_override("separation", 7)
+		kpi.remove_child(_lbl_pop)
+		ph.add_child(_lbl_pop)
+		_lbl_pop_d = _label("", 11, Color(0.45, 0.92, 0.55))
+		_lbl_pop_d.tooltip_text = "어제보다"
+		_lbl_pop_d.mouse_filter = Control.MOUSE_FILTER_PASS
+		ph.add_child(_lbl_pop_d)
+		kpi.add_child(ph)
 	_lbl_money = _kpi_row(kpi, "money", Color(1.0, 0.84, 0.30), "자금")
 	_lbl_income = _label("+₩0/일", 14 if compact else 12, Color(0.45, 0.92, 0.55))
 	if not compact:
@@ -1490,6 +1534,62 @@ func _vsep() -> Control:
 	s.custom_minimum_size = Vector2(1, 60)
 	s.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return s
+
+# Population and money count up or down to the new figure instead of jumping there
+var _lbl_pop_d: Label
+var _roll := {}                     # "pop" | "money" -> [shown, wanted]
+var _money_was := 0
+var _money_day := -1
+var money_told := false             # the last change was already shown where it was spent
+
+func _roll_to(key: String, v: float) -> void:
+	if not _roll.has(key) or not is_inside_tree():
+		_roll[key] = [v, v]
+	_roll[key][1] = v
+	_show_roll(key)
+
+func _show_roll(key: String) -> void:
+	var v := int(round(float(_roll[key][0])))
+	if key == "pop":
+		_lbl_pop.text = _fmt_num(v)
+	else:
+		_lbl_money.text = "₩" + _fmt_num(v) if _sim == null or not GameModes.creative(_sim) else "₩ 무제한"
+
+func _roll_step(delta: float) -> void:
+	for key in _roll.keys():
+		var r: Array = _roll[key]
+		if r[0] == r[1]:
+			continue
+		r[0] = lerpf(r[0], r[1], 1.0 - exp(-9.0 * delta))
+		if absf(float(r[0]) - float(r[1])) < 1.0:
+			r[0] = r[1]
+		_show_roll(key)
+
+# The day's result, grants and rewards rise from the money figure
+func _money_moved(sim: CitySimulation) -> void:
+	var now := int(sim.state["treasury"])
+	var day := int(sim.state["day"])
+	var diff := now - _money_was
+	var first := _money_day < 0 or day < _money_day
+	var daily := day == _money_day + 1
+	_money_was = now
+	_money_day = day
+	if money_told:
+		money_told = false
+		return
+	if first or compact or not is_inside_tree() or GameModes.creative(sim) or absi(diff) < 50 or not (daily or absi(diff) >= 500) or not _root.visible:
+		return
+	var l := _label("%s₩%s" % ["+" if diff > 0 else "-", _fmt_num(absi(diff))], 15, Color(0.50, 0.95, 0.58) if diff > 0 else Color(1.0, 0.55, 0.48))
+	l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
+	l.add_theme_constant_override("outline_size", 5)
+	l.z_index = 30
+	_root.add_child(l)
+	l.position = _lbl_money.global_position + Vector2(4, -24)
+	var tw := l.create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(l, "position:y", l.position.y - 34.0, 1.5).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
+	tw.tween_property(l, "modulate:a", 0.0, 0.6).set_delay(0.9)
+	tw.chain().tween_callback(l.queue_free)
 
 func _kpi_row(grid: GridContainer, icon: String, col: Color, tip: String) -> Label:
 	var ic := UiIcons.new()
@@ -1917,6 +2017,9 @@ func _select_category(cat: String) -> void:
 			_add_build_card("ballpark", "park")
 			_add_build_card("rail_museum", "bus")
 			_add_build_card("convention", "city")
+			var gp := _item_card("grand", "crane", "국책 사업", "7대 사업 보기", "국책 사업 (K)\n대관람차·왕궁 복원·초고층 타워·우주센터처럼 도시를 바꾸는 큰 공사", Color(1.0, 0.82, 0.36))
+			gp.pressed.connect(func(): reset_tools(); goals.open(1))
+			_tray_items.add_child(gp)
 	_refresh_item_locks()
 	_sync_tray_scroll_size(get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(1280.0, 720.0))
 
@@ -2688,13 +2791,28 @@ func _build_menu_panel() -> void:
 	_menu_tabs = [tab_city, tab_save, tab_set]
 
 	# --- Tab 0: 도시 · 시작 ---
-	var b_new := Button.new(); b_new.text = "새 도시 시작 (빈 땅 · ₩60,000)"; b_new.custom_minimum_size = Vector2(220, 36); b_new.focus_mode = Control.FOCUS_NONE
+	var b_new := Button.new(); b_new.text = "새 도시 (지형 · 난이도 고르기)"; b_new.custom_minimum_size = Vector2(220, 36); b_new.focus_mode = Control.FOCUS_NONE
 	_style_btn(b_new, Color(0.08, 0.40, 0.30))
-	b_new.pressed.connect(func():
-		_menu_panel.visible = false
-		ask_confirm("새 도시 시작", "현재 도시의 저장하지 않은 변경 사항은 사라집니다.\n빈 땅에서 새 도시를 시작할까요?", "새 도시 시작", func(): new_city_requested.emit())
-	)
+	b_new.pressed.connect(func(): _menu_panel.visible = false; council.start.open_page("new"))
 	tab_city.add_child(b_new)
+	var b_day := Button.new(); b_day.text = "오늘의 도전"; b_day.custom_minimum_size = Vector2(220, 36); b_day.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_day, Color(0.52, 0.32, 0.05))
+	b_day.pressed.connect(func(): _menu_panel.visible = false; council.start.open_page("daily"))
+	tab_city.add_child(b_day)
+	var b_title := Button.new(); b_title.text = "시작 화면으로"; b_title.custom_minimum_size = Vector2(220, 36); b_title.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_title, BTN_BG)
+	b_title.pressed.connect(func(): _menu_panel.visible = false; title_requested.emit())
+	var b_photo := Button.new(); b_photo.text = "사진 모드 (F8)" if not compact else "사진 모드"; b_photo.custom_minimum_size = Vector2(100, 36); b_photo.focus_mode = Control.FOCUS_NONE
+	_style_btn(b_photo, Color(0.30, 0.20, 0.48))
+	b_photo.pressed.connect(func(): _menu_panel.visible = false; photo_requested.emit())
+	var tp := HBoxContainer.new()
+	tp.add_theme_constant_override("separation", 6)
+	b_title.custom_minimum_size.x = 100
+	b_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_photo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tp.add_child(b_title)
+	tp.add_child(b_photo)
+	tab_city.add_child(tp)
 	var b_demo := Button.new(); b_demo.text = "예시 도시 불러오기"; b_demo.custom_minimum_size = Vector2(220, 36); b_demo.focus_mode = Control.FOCUS_NONE
 	_style_btn(b_demo, BTN_BG)
 	b_demo.pressed.connect(func():
@@ -2715,27 +2833,6 @@ func _build_menu_panel() -> void:
 			ask_confirm("도시 불러오기", "'%s' 지도를 불러오면 현재 도시의 저장하지 않은 변경 사항은 사라집니다." % r_name, "불러오기", func(): real_city_requested.emit(r_id), false)
 		)
 		tab_city.add_child(b_rc)
-	tab_city.add_child(_label("지형 템플릿으로 새 도시 시작", 12, Color(0.70, 0.88, 1.0)))
-	var tpl_grid := GridContainer.new()
-	tpl_grid.columns = 2
-	tpl_grid.add_theme_constant_override("h_separation", 5)
-	tpl_grid.add_theme_constant_override("v_separation", 5)
-	tab_city.add_child(tpl_grid)
-	for tpl in TerrainField.TEMPLATES:
-		var bt := Button.new()
-		var tname: String = str(tpl["name"])
-		bt.text = tname
-		bt.tooltip_text = str(tpl["tip"])
-		bt.custom_minimum_size = Vector2(158, 30)
-		bt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		bt.focus_mode = Control.FOCUS_NONE
-		var tid: String = str(tpl["id"])
-		_style_btn(bt, Color(0.12, 0.34, 0.38) if tid == TerrainField.map_id else Color(0.12, 0.22, 0.34))
-		bt.pressed.connect(func():
-			_menu_panel.visible = false
-			ask_confirm("지형 변경 · 새 도시", "'%s' 지형으로 새 도시를 시작할까요?\n현재 도시의 저장하지 않은 변경 사항은 사라집니다." % tname, "시작", func(): template_map_requested.emit(tid))
-		)
-		tpl_grid.add_child(bt)
 	var b_imp := Button.new(); b_imp.text = "인앱 지도 가져오기 (높이맵 PNG · GeoJSON)"; b_imp.custom_minimum_size = Vector2(220, 32); b_imp.focus_mode = Control.FOCUS_NONE
 	b_imp.tooltip_text = "회색조 높이맵 PNG로 커스텀 지형을 생성하거나, GeoJSON 도로·지구 파일을 현재 도시에 바로 불러옵니다."
 	_style_btn(b_imp, Color(0.16, 0.30, 0.46))
@@ -3361,7 +3458,7 @@ func refresh_scenario(sim: CitySimulation) -> void:
 	if sim.state["scenario"] == "":
 		_sc_panel.visible = false
 		return
-	var sc := CitySimulation.scenario_def(sim.state["scenario"])
+	var sc := sim.scenario_now()
 	_sc_panel.visible = not (_iv_panel.visible or _ms_panel.visible or (_dist_panel != null and _dist_panel.visible) or (_sim_panel != null and _sim_panel.visible) or (_sim_mini_bar != null and _sim_mini_bar.visible))
 	var lines: Array[String] = ["[시나리오] %s · 남은 기간 %d일 (%d개월)" % [sc["name"], sim.scenario_days_left(), int(ceil(float(sim.scenario_days_left()) / float(CitySimulation.DAYS_PER_MONTH)))]]
 	for g in sim.scenario_status():

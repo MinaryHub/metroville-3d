@@ -12,7 +12,8 @@ const AMB_RATE := 16000
 const AMB_SECONDS := 4.0
 const POOL := 8
 const CFG_PATH := "user://settings.cfg"
-const SFX_NAMES := ["click", "build", "bulldoze", "zone", "error", "milestone", "coin", "undo"]
+const SFX_NAMES := ["click", "build", "bulldoze", "zone", "error", "milestone", "coin", "undo", "award", "shutter"]
+const SHOW_NAMES := ["firework", "launch"]    # long ones, synthesized off the main thread like the ambience
 const AMB_NAMES := ["traffic", "wind", "birds", "crickets"]
 const MUS_NAMES := ["day", "night"]
 const MUS_RATE := 8000
@@ -24,7 +25,7 @@ const MUS_CHORDS := {
 }
 const MUS_SCALE := {"day": [72, 74, 76, 79, 81, 84], "night": [69, 72, 74, 76, 79]}
 # minimum seconds between two plays of the same effect (drag tools fire every frame)
-const MIN_GAP := {"click": 0.04, "zone": 0.11, "bulldoze": 0.16, "build": 0.08, "error": 0.35, "coin": 0.2}
+const MIN_GAP := {"click": 0.04, "zone": 0.11, "bulldoze": 0.16, "build": 0.08, "error": 0.35, "coin": 0.2, "firework": 0.12}
 
 var vol := {"master": 0.8, "sfx": 0.8, "ambience": 0.6, "music": 0.35}
 var muted := false
@@ -88,6 +89,8 @@ func _build_ambience_streams() -> void:
 	var out := {}
 	for n in AMB_NAMES:
 		out[n] = make_ambience(n)
+	for n in SHOW_NAMES:
+		out[n] = make_sfx(n)
 	_amb_streams = out
 
 func _process(delta: float) -> void:
@@ -105,6 +108,8 @@ func _process(delta: float) -> void:
 			p.play(randf() * AMB_SECONDS * 0.9)
 			_amb[n] = p
 			_amb_level[n] = 0.0
+		for n in SHOW_NAMES:
+			_sfx[n] = _amb_streams[n]
 	if _mus_task >= 0 and WorkerThreadPool.is_task_completed(_mus_task):
 		WorkerThreadPool.wait_for_task_completion(_mus_task)
 		_mus_task = -1
@@ -130,7 +135,12 @@ func _process(delta: float) -> void:
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
-func play(name: String, pitch_jitter: float = 0.04) -> void:
+# loud: 0..1, quieter when it happens far away
+func play_at(name: String, loud: float) -> void:
+	if loud > 0.02:
+		play(name, 0.14, loud)
+
+func play(name: String, pitch_jitter: float = 0.04, loud: float = 1.0) -> void:
 	if not enabled or muted or float(vol.get("master", 0.0)) <= 0.001 or float(vol.get("sfx", 0.0)) <= 0.001 or not _sfx.has(name):
 		return
 	var now := Time.get_ticks_msec() * 0.001
@@ -146,6 +156,7 @@ func play(name: String, pitch_jitter: float = 0.04) -> void:
 		p = _pool[_pool_i]
 		_pool_i = (_pool_i + 1) % _pool.size()
 	p.stream = _sfx[name]
+	p.volume_db = linear_to_db(clampf(loud, 0.001, 1.0))
 	p.pitch_scale = 1.0 + randf_range(-pitch_jitter, pitch_jitter)
 	p.play()
 
@@ -248,7 +259,7 @@ static func _env(t: float, attack: float, decay: float) -> float:
 static func make_sfx(name: String) -> AudioStreamWAV:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(name)
-	var dur: float = {"click": 0.06, "build": 0.42, "bulldoze": 0.55, "zone": 0.14, "error": 0.30, "milestone": 0.85, "coin": 0.28, "undo": 0.22}.get(name, 0.2)
+	var dur: float = {"click": 0.06, "build": 0.42, "bulldoze": 0.55, "zone": 0.14, "error": 0.30, "milestone": 0.85, "coin": 0.28, "undo": 0.22, "award": 1.1, "shutter": 0.16, "firework": 1.6, "launch": 9.0}.get(name, 0.2)
 	var n := int(dur * RATE)
 	var s := PackedFloat32Array()
 	s.resize(n)
@@ -298,6 +309,30 @@ static func make_sfx(name: String) -> AudioStreamWAV:
 				var fu := 900.0 * pow(400.0 / 900.0, t / dur)
 				ph2 += TAU * fu / RATE
 				v = sin(ph2) * sin(PI * t / dur) * 0.4
+			"award":
+				# a rising bell arpeggio that rings on
+				var bells := [783.99, 987.77, 1174.66, 1567.98, 1975.53]
+				for k in range(5):
+					var tb := t - 0.075 * k
+					if tb >= 0.0:
+						v += (sin(TAU * bells[k] * tb) + 0.35 * sin(TAU * bells[k] * 2.76 * tb) * exp(-tb * 9.0)) * _env(tb, 0.003, 0.30 if k == 4 else 0.16) * 0.24
+			"shutter":
+				v = rng.randf_range(-1, 1) * (_env(t, 0.0005, 0.006) + 0.7 * _env(t - 0.075, 0.0005, 0.008) if t > 0.075 else _env(t, 0.0005, 0.006)) * 0.6
+			"firework":
+				# the thump of the burst, a rolling echo and a crackle dying away
+				lp += (rng.randf_range(-1, 1) - lp) * (0.05 + 0.30 * exp(-t * 14.0))
+				ph += TAU * (46.0 + 70.0 * exp(-t * 16.0)) / RATE
+				v = lp * 1.7 * _env(t, 0.002, 0.26) + sin(ph) * _env(t, 0.002, 0.16) * 0.55
+				if t > 0.22 and rng.randf() < 0.010 * (1.0 - t / dur):
+					ph2 = 1.0
+				ph2 *= 0.90
+				v += rng.randf_range(-1, 1) * ph2 * 0.22
+			"launch":
+				# ignition, a long rumble that moves away
+				lp += (rng.randf_range(-1, 1) - lp) * lerpf(0.10, 0.02, t / dur)
+				ph += (lp - ph) * 0.25
+				var body := minf(t / 1.4, 1.0) * pow(1.0 - t / dur, 1.3)
+				v = (ph * 3.4 + rng.randf_range(-1, 1) * (0.10 if rng.randf() < 0.3 else 0.02)) * body * (0.85 + 0.15 * sin(TAU * 7.0 * t))
 		s[i] = v
 	return to_wav(s, RATE)
 

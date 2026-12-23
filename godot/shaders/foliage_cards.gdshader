@@ -7,6 +7,7 @@ uniform vec3 base_tint : source_color = vec3(1.0);
 uniform float sway = 0.10;
 uniform bool evergreen = false;
 uniform float blossom = 0.0;     // planted cherries: seasonal tints leave the petals alone
+global uniform float city_night;
 global uniform vec4 season;      // x blossom, y autumn, z snow cover, w winter dormancy
 
 varying vec3 v_n;
@@ -50,6 +51,7 @@ void fragment() {
 		}
 	}
 	col = mix(col, vec3(0.93, 0.95, 0.98), season.z * smoothstep(0.1, 0.7, v_n.y) * 0.85);
+	col = mix(col, vec3(dot(col, vec3(0.30, 0.52, 0.18))) * vec3(0.84, 0.95, 1.10), 0.55 * city_night);
 	ALBEDO = col;
 	NORMAL = normalize((VIEW_MATRIX * vec4(v_n, 0.0)).xyz);
 	ROUGHNESS = 0.85;

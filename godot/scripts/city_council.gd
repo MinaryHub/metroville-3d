@@ -181,7 +181,7 @@ static func _tick_mods(sim: CitySimulation) -> void:
 # Daily update. `play` is false in the what-if fast-forward, where nobody is there to decide.
 # ---------------------------------------------------------------------------
 static func active(sim: CitySimulation) -> bool:
-	return bool(sim.state["council"]) and (str(sim.state["scenario"]) == "" or str(sim.state["sc_result"]) != "")
+	return bool(sim.state["council"]) and not GameModes.creative(sim) and (str(sim.state["scenario"]) == "" or str(sim.state["sc_result"]) != "")
 
 static func on_day(sim: CitySimulation, play: bool) -> void:
 	_tick_mods(sim)
@@ -205,6 +205,7 @@ static func _fiscal_day(sim: CitySimulation) -> void:
 	if money >= 0:
 		if int(st["fiscal_stage"]) > 0:
 			sim.push_news("[재정] 시 금고가 흑자로 돌아왔습니다. 재정 위기가 해소되었습니다.", st["event_pos"], -1, "milestone")
+			CityAwards.count(sim, "comeback")
 		st["fiscal_stage"] = 0
 		st["fiscal_days"] = 0
 		st["bailout_asked"] = false
@@ -467,7 +468,9 @@ static func resolve_issue(sim: CitySimulation, idx: int, timed_out: bool = false
 				add_mod(sim, "happy", -0.04, 24, "긴축 이행")
 	st["issue"] = {}
 	st["issues_done"] = int(st["issues_done"]) + 1
-	st["issue_cd"] = _day_rng(sim, "cd").randi_range(6, 10)
+	st["issue_cd"] = int(round(float(_day_rng(sim, "cd").randi_range(6, 10)) / maxf(0.2, GameModes.issue_rate(sim))))
+	if not timed_out:
+		CityAwards.count(sim, "issues")
 	sim.push_news("[시정 현안] %s: %s%s" % [t, "결정이 늦어져 '%s'(으)로 처리되었습니다" % ch["label"] if timed_out else "'%s' 결정" % ch["label"],
 		" (₩%s%s)" % [CitySimulation._fmt(cost), "/일" if per_day else ""] if cost > 0 else ""], iss["pos"], int(iss["bid"]), "warn" if timed_out else "info")
 	sim._instant_tick()
@@ -587,6 +590,9 @@ static func check_petitions(sim: CitySimulation) -> void:
 		if petition_done(sim, p):
 			st["treasury"] += int(p["reward"])
 			st["petitions_done"] = int(st["petitions_done"]) + 1
+			CityAwards.count(sim, "petitions")
+			if CityAwards.counted(sim, "petitions") % 2 == 0:
+				CityGrowth.grant(sim, 1, "민원 해결")
 			add_mod(sim, "happy", 0.015, 6, "민원 해결")
 			sim.push_news("[민원 해결] %s · 보상 ₩%s · 행복도 상승" % [petition_text(p), CitySimulation._fmt(int(p["reward"]))], st["event_pos"], -1, "milestone")
 		else:

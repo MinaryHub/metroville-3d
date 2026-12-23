@@ -109,6 +109,7 @@ func set_night_factor(night_val: float) -> void:
 		mat_neon_red.emission_energy_multiplier = lerpf(0.4, 5.5, night_val)
 	for m in mat_sign_cols:
 		m.emission_energy_multiplier = lerpf(0.0, 1.6, night_val)
+	GrandModels.set_night(night_val)
 
 # ---------------------------------------------------------------------------
 # Building entry point
@@ -128,6 +129,10 @@ func build_building(b: Dictionary) -> Node3D:
 	rng.seed = int(b["id"]) * 7919 + style * 31 + lvl
 
 	smoke_enabled = particles_enabled and b["status"] == "active"
+	if GrandProjects.is_grand(btype):
+		GrandModels.build(self, root, b, mobile_simple)
+		batch(root, 0.0, Color(1.0, 1.0, 1.0, 1.0 - float((int(b["id"]) * 37) % 64) / 255.0))
+		return root
 	if mobile_simple and b["status"] == "active" and MOBILE_SIMPLE_TYPES.has(btype):
 		if btype == "apt_complex":
 			_build_simple_complex(root, b)
@@ -318,7 +323,7 @@ func _build_tower(root: Node3D, b: Dictionary, w: float, d: float, h: float, rng
 	var st: int = b["style"]
 	if h < 90.0 or res and h < 160.0:
 		# mid-rise slab: stone or glass box with a cornice and rooftop plant (and a timber water tank in NYC)
-		_build_skyscraper_detail(root, w * 0.96, d * 0.96, h, fmat, "office", 3, 3 if res else (st % 4))
+		_build_skyscraper_detail(root, w * 0.96, d * 0.96, h, fmat, "office", 3, 3 if res else (st % 4), -1 if res else int(b["id"]))
 		if us_style() and rng.randf() < 0.55:
 			_water_tower(root, Vector3(w * 0.18, h + 1.0, -d * 0.15))
 		return
@@ -352,7 +357,7 @@ func _build_tower(root: Node3D, b: Dictionary, w: float, d: float, h: float, rng
 			spawn_box(root, Vector3(0, h + sp_h + 0.4, 0), Vector3(0.7, 0.7, 0.7), 0.0, mat_beacon_red)
 	else:
 		# corporate curtain wall with a mechanical band and a flat crown
-		_build_skyscraper_detail(root, w * 0.94, d * 0.94, h, fmat, "office", 4, 3)
+		_build_skyscraper_detail(root, w * 0.94, d * 0.94, h, fmat, "office", 4, 3, -1 if res else int(b["id"]))
 
 # The wooden water tank on a steel stand seen on New York roofs
 func _water_tower(root: Node3D, p: Vector3) -> void:

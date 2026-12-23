@@ -325,6 +325,50 @@ static func draw_icon(ci: CanvasItem, key: String, c: Vector2, r: float, col: Co
 			ci.draw_colored_polygon(_p(c, r, [[-0.9, -0.42], [-0.42, -0.42], [-0.26, -0.72], [0.26, -0.72], [0.42, -0.42], [0.9, -0.42], [0.9, 0.68], [-0.9, 0.68]]), col)
 			ci.draw_circle(c + Vector2(0, 0.12) * r, r * 0.37, Color(0.05, 0.08, 0.12))
 			ci.draw_circle(c + Vector2(0, 0.12) * r, r * 0.22, col)
+		"wheel":
+			ci.draw_arc(c + Vector2(0, -0.12) * r, r * 0.74, 0, TAU, 32, col, lw * 1.1)
+			for k in range(8):
+				var wa := TAU * float(k) / 8.0
+				var wd := Vector2(cos(wa), sin(wa))
+				ci.draw_line(c + Vector2(0, -0.12) * r, c + Vector2(0, -0.12) * r + wd * r * 0.74, dim, lw * 0.6)
+				ci.draw_circle(c + Vector2(0, -0.12) * r + wd * r * 0.76, r * 0.13, col)
+			ci.draw_line(c + Vector2(0, -0.12) * r, c + Vector2(-0.52, 0.95) * r, col, lw * 1.1)
+			ci.draw_line(c + Vector2(0, -0.12) * r, c + Vector2(0.52, 0.95) * r, col, lw * 1.1)
+		"tree":
+			ci.draw_rect(Rect2(c + Vector2(-0.1, 0.3) * r, Vector2(0.2, 0.62) * r), dim)
+			ci.draw_circle(c + Vector2(0, -0.42) * r, r * 0.46, col)
+			ci.draw_circle(c + Vector2(-0.4, 0.02) * r, r * 0.38, col)
+			ci.draw_circle(c + Vector2(0.4, 0.02) * r, r * 0.38, col)
+		"gate":
+			ci.draw_colored_polygon(_p(c, r, [[-0.98, -0.18], [-0.72, -0.42], [0.72, -0.42], [0.98, -0.18], [0.78, -0.12], [-0.78, -0.12]]), col)
+			ci.draw_colored_polygon(_p(c, r, [[-0.78, -0.62], [-0.52, -0.86], [0.52, -0.86], [0.78, -0.62], [0.56, -0.54], [-0.56, -0.54]]), col)
+			ci.draw_rect(Rect2(c + Vector2(-0.72, 0.02) * r, Vector2(0.44, 0.84) * r), dim)
+			ci.draw_rect(Rect2(c + Vector2(0.28, 0.02) * r, Vector2(0.44, 0.84) * r), dim)
+			ci.draw_rect(Rect2(c + Vector2(-0.28, 0.02) * r, Vector2(0.56, 0.2) * r), dim)
+		"music":
+			ci.draw_line(c + Vector2(-0.38, 0.6) * r, c + Vector2(-0.38, -0.66) * r, col, lw * 1.2)
+			ci.draw_line(c + Vector2(0.62, 0.36) * r, c + Vector2(0.62, -0.86) * r, col, lw * 1.2)
+			ci.draw_colored_polygon(_p(c, r, [[-0.44, -0.72], [0.68, -0.96], [0.68, -0.58], [-0.44, -0.34]]), col)
+			ci.draw_circle(c + Vector2(-0.6, 0.62) * r, r * 0.27, col)
+			ci.draw_circle(c + Vector2(0.4, 0.4) * r, r * 0.27, col)
+		"atom":
+			for k in range(3):
+				var ring := PackedVector2Array()
+				for j in range(25):
+					var ja := TAU * float(j) / 24.0
+					ring.append(c + Vector2(cos(ja) * 0.95, sin(ja) * 0.36).rotated(PI * float(k) / 3.0) * r)
+				ci.draw_polyline(ring, col, lw * 0.8)
+			ci.draw_circle(c, r * 0.2, col)
+		"rocket":
+			ci.draw_colored_polygon(_p(c, r, [[0.0, -1.0], [0.26, -0.62], [0.32, -0.1], [0.24, 0.48], [-0.24, 0.48], [-0.32, -0.1], [-0.26, -0.62]]), col)
+			ci.draw_colored_polygon(_p(c, r, [[-0.3, 0.05], [-0.68, 0.52], [-0.64, 0.74], [-0.24, 0.46]]), dim)
+			ci.draw_colored_polygon(_p(c, r, [[0.3, 0.05], [0.68, 0.52], [0.64, 0.74], [0.24, 0.46]]), dim)
+			ci.draw_circle(c + Vector2(0, -0.36) * r, r * 0.14, Color(0.05, 0.08, 0.12))
+			ci.draw_colored_polygon(_p(c, r, [[-0.16, 0.56], [0.16, 0.56], [0.0, 1.0]]), Color(1.0, 0.62, 0.2))
+		"dice":
+			ci.draw_rect(Rect2(c + Vector2(-0.8, -0.8) * r, Vector2(1.6, 1.6) * r), col)
+			for dp in [Vector2(-0.4, -0.4), Vector2(0.4, 0.4), Vector2.ZERO, Vector2(-0.4, 0.4), Vector2(0.4, -0.4)]:
+				ci.draw_circle(c + dp * r, r * 0.15, Color(0.05, 0.08, 0.12))
 		"trophy":
 			ci.draw_colored_polygon(_p(c, r, [[-0.55, -0.85], [0.55, -0.85], [0.45, -0.1], [0.14, 0.2], [-0.14, 0.2], [-0.45, -0.1]]), col)
 			ci.draw_arc(c + Vector2(-0.52, -0.52) * r, r * 0.3, PI * 0.5, PI * 1.5, 12, col, lw)

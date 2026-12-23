@@ -10,6 +10,7 @@ uniform float brightness = 1.0;
 uniform vec3 base_tint : source_color = vec3(1.0, 1.0, 1.0);
 uniform bool use_instance_color = true;
 uniform bool evergreen = false;
+global uniform float city_night;
 global uniform vec4 season;   // x blossom, y autumn, z snow cover, w winter dormancy
 
 varying vec3 v_world_pos;
@@ -68,6 +69,7 @@ void fragment() {
 		col *= 1.0 - season.w * 0.15;
 	}
 	col = mix(col, vec3(0.93, 0.95, 0.98), season.z * smoothstep(0.25, 0.8, v_up) * 0.85);
+	col = mix(col, vec3(dot(col, vec3(0.30, 0.52, 0.18))) * vec3(0.84, 0.95, 1.10), 0.55 * city_night);
 	ALBEDO = col;
 	ROUGHNESS = 0.88;
 	SPECULAR = 0.25;

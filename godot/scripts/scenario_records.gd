@@ -18,7 +18,7 @@ static func must_wait(sc: Dictionary) -> bool:
 
 # {stars, days, lines: [String]} for the scenario that has just been won
 static func evaluate(sim: CitySimulation) -> Dictionary:
-	var sc := CitySimulation.scenario_def(sim.state["scenario"])
+	var sc := sim.scenario_now()
 	if sc.is_empty():
 		return {"stars": 0, "days": 0, "lines": []}
 	var days := int(sim.state["day"]) - int(sim.state["sc_start"])

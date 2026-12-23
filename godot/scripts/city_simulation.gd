@@ -7,6 +7,7 @@ signal roads_changed
 signal zones_changed
 signal building_added(b: Dictionary)
 signal building_removed(bid: int)
+signal building_razed(b: Dictionary)           # pulled down on purpose
 signal building_updated(b: Dictionary)
 signal notify(text: String, kind: String)
 signal milestone_reached(idx: int)
@@ -17,6 +18,11 @@ signal issue_raised(id: String)
 signal issue_closed
 signal petitions_changed
 signal mayor_dismissed
+signal growth_changed                         # development points, the plan, a national project
+signal grand_finished(b: Dictionary)          # a national project was completed
+signal rocket_launched(b: Dictionary)
+signal award_won(id: String, fresh: bool)     # fresh: never earned in any city before
+signal report_ready(rep: Dictionary)          # the seasonal report card
 
 const DAY_SECONDS: float = 40.0
 const TICK: float = 1.0
@@ -94,7 +100,15 @@ const BUILDING_SPECS := {
 	"plaza":     {"name": "분수 광장", "cost": 4800, "upkeep": 80, "w": 24.0, "d": 24.0, "base_h": 4.0, "step_h": 0.0, "res": 0, "jobs": 4, "pow": -1.0, "wat": -2.0, "svc": "park", "radius": 210.0, "tourism": 4, "ms": 0},
 	"sports_park": {"name": "생활체육공원", "cost": 8500, "upkeep": 140, "w": 38.0, "d": 28.0, "base_h": 6.0, "step_h": 0.0, "res": 0, "jobs": 8, "pow": -2.0, "wat": -2.0, "svc": "park", "radius": 300.0, "tourism": 6, "ms": 1},
 	"botanical": {"name": "수목원 · 생태공원", "cost": 18000, "upkeep": 260, "w": 42.0, "d": 36.0, "base_h": 14.0, "step_h": 0.0, "res": 0, "jobs": 18, "pow": -3.0, "wat": -4.0, "svc": "park", "radius": 460.0, "tourism": 14, "ms": 3},
-	"landmark":  {"name": "스카이타워 (랜드마크)", "cost": 60000, "upkeep": 800, "w": 26.0, "d": 26.0, "base_h": 112.0, "step_h": 0.0, "res": 0, "jobs": 140, "pow": -18.0, "wat": -10.0, "svc": "park", "radius": 420.0, "ms": 5}
+	"landmark":  {"name": "스카이타워 (랜드마크)", "cost": 60000, "upkeep": 800, "w": 26.0, "d": 26.0, "base_h": 112.0, "step_h": 0.0, "res": 0, "jobs": 140, "pow": -18.0, "wat": -10.0, "svc": "park", "radius": 420.0, "ms": 5},
+	# National projects (국책 사업, GrandProjects): one of each, built in three paid stages
+	"gp_wheel":  {"name": "강변 대관람차", "cost": 40000, "upkeep": 700, "w": 84.0, "d": 40.0, "base_h": 100.0, "step_h": 0.0, "res": 0, "jobs": 60, "pow": -16.0, "wat": -4.0, "svc": "park", "radius": 900.0, "ms": 4, "tourism": 30, "grand": true},
+	"gp_dome":   {"name": "유리 온실 식물원", "cost": 50000, "upkeep": 800, "w": 104.0, "d": 80.0, "base_h": 34.0, "step_h": 0.0, "res": 0, "jobs": 90, "pow": -14.0, "wat": -16.0, "svc": "park", "radius": 1000.0, "ms": 4, "tourism": 26, "grand": true},
+	"gp_palace": {"name": "왕궁 복원", "cost": 65000, "upkeep": 900, "w": 120.0, "d": 100.0, "base_h": 26.0, "step_h": 0.0, "res": 0, "jobs": 110, "pow": -8.0, "wat": -6.0, "svc": "park", "radius": 1200.0, "ms": 5, "tourism": 60, "grand": true},
+	"gp_arena":  {"name": "돔 아레나", "cost": 85000, "upkeep": 1300, "w": 112.0, "d": 112.0, "base_h": 40.0, "step_h": 0.0, "res": 0, "jobs": 260, "pow": -34.0, "wat": -14.0, "svc": "park", "radius": 1100.0, "ms": 5, "tourism": 56, "boost": {"c": 0.08}, "grand": true},
+	"gp_tower":  {"name": "하늘기둥 타워", "cost": 130000, "upkeep": 2200, "w": 72.0, "d": 72.0, "base_h": 420.0, "step_h": 0.0, "res": 0, "jobs": 1400, "pow": -60.0, "wat": -26.0, "svc": "park", "radius": 1400.0, "ms": 6, "tourism": 70, "boost": {"o": 0.10}, "grand": true},
+	"gp_fusion": {"name": "핵융합 발전소", "cost": 150000, "upkeep": 2600, "w": 130.0, "d": 96.0, "base_h": 52.0, "step_h": 0.0, "res": 0, "jobs": 420, "pow": 4000.0, "wat": -20.0, "ms": 6, "tourism": 14, "grand": true},
+	"gp_space":  {"name": "우주센터", "cost": 180000, "upkeep": 2400, "w": 150.0, "d": 110.0, "base_h": 78.0, "step_h": 0.0, "res": 0, "jobs": 520, "pow": -50.0, "wat": -20.0, "nimby": 260.0, "ms": 7, "tourism": 80, "boost": {"o": 0.08, "i": 0.08}, "grand": true}
 }
 
 const ZONED_TYPES := ["res_low", "res_mid", "res_high", "mixed", "com_low", "com_high", "office", "ind", "apt_complex"]
@@ -371,6 +385,10 @@ func _reset_state() -> void:
 		"event_text": ""
 	}
 	CityCouncil.init_state(state)
+	CityGrowth.init_state(state)
+	CityAwards.init_state(state)
+	GameModes.init_state(state)
+	perks = {}
 
 func _h(x: float, z: float) -> Vector3:
 	return Vector3(x, TerrainField.sample_height(x, z) + 0.22, z)
@@ -871,6 +889,7 @@ func _bank_day() -> void:
 		if int(ln["left"]) <= 0:
 			loans.erase(ln)
 			push_news("[은행] %s 상환을 모두 마쳤습니다" % ln["name"], state["event_pos"], -1, "milestone")
+			CityAwards.count(self, "loans")
 	if not loans.is_empty() and int(state["treasury"]) < 0:
 		state["missed"] = int(state["missed"]) + 1
 		if int(state["missed"]) % 4 == 1:
@@ -1290,6 +1309,12 @@ func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over:
 		res["valid"] = false
 		res["reason"] = "인구 %s명 달성 시 해금" % MILESTONES[spec.get("ms", 0)]["pop"]
 		return res
+	if ignore_bid < 0 and spec.has("grand"):
+		var gw := GrandProjects.why_not(self, btype)
+		if gw != "":
+			res["valid"] = false
+			res["reason"] = gw
+			return res
 	if state["treasury"] < cost:
 		res["valid"] = false
 		res["reason"] = "자금 부족"
@@ -1298,7 +1323,7 @@ func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over:
 		res["valid"] = false
 		res["reason"] = "단지는 도로(2·4차선)에 접해야 합니다"
 		return res
-	var pts := _rect_points(pos, yaw, w, d, 5 if big else 3)
+	var pts := _rect_points(pos, yaw, w, d, 5 if big or spec.has("grand") else 3)
 	for p in pts:
 		if not is_owned(p):
 			res["valid"] = false; res["reason"] = "소유하지 않은 토지입니다"; return res
@@ -1314,7 +1339,7 @@ func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over:
 			var sg: Dictionary = roads.segments[on2["seg_id"]]
 			if on2["dist"] < RoadNetwork.half_total_width(sg["type"]) - 0.3 and not sg["is_bridge"] and int(sg.get("elev", 0)) >= 0:
 				res["valid"] = false; res["reason"] = "도로와 겹칩니다"; return res
-	var large_hub: bool = big or btype in ["seaport", "cargo_rail", "airport"]
+	var large_hub: bool = big or spec.has("grand") or btype in ["seaport", "cargo_rail", "airport"]
 	if hmax - hmin > (18.0 if large_hub else 9.0):
 		res["valid"] = false; res["reason"] = "경사가 너무 급합니다"; return res
 	for b in buildings_near(pos, Vector2(w, d).length() * 0.5 + 130.0):
@@ -1324,7 +1349,7 @@ func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over:
 		var rr: float = (Vector2(w, d).length() + Vector2(b["w"], b["d"]).length()) * 0.5
 		if Vector2(bp.x - pos.x, bp.z - pos.z).length() > rr:
 			continue
-		if _rects_overlap(pos, yaw, w, d, bp, b["yaw"], b["w"], b["d"], 5 if big else 3):
+		if _rects_overlap(pos, yaw, w, d, bp, b["yaw"], b["w"], b["d"], 5 if big or spec.has("grand") else 3):
 			res["valid"] = false; res["reason"] = "다른 건물과 겹칩니다"; return res
 	if btype == "water" or bool(spec.get("waterfront", false)):
 		var near_water := false
@@ -1348,6 +1373,8 @@ func place_service(btype: String, cursor: Vector3, user_yaw: float) -> bool:
 	var b := _place_building_at(btype, ev["pos"], ev["yaw"], 1, false)
 	if b.is_empty():
 		return false
+	if BUILDING_SPECS[btype].has("grand"):
+		GrandProjects.begin(self, b)
 	if not UtilityNet.exempt(b) and util.access_of(self, b).is_empty():
 		# away from roads: lay the service lines to the nearest road (up to 600 m), otherwise warn
 		var lc := util.link_building(self, b, 600.0)
@@ -1633,6 +1660,7 @@ func bulldoze_by_id(bid: int) -> bool:
 	if b["historical"]:
 		notify.emit("역사 건물로 보호 중입니다", "error")
 		return false
+	building_razed.emit(b)
 	_remove_building(bid, true)
 	_instant_tick()
 	return true
@@ -1663,7 +1691,7 @@ static func problem_name(p: String) -> String:
 
 # Apartment complexes sit on a levelled pad (the ground is graded around it)
 func level_site(b: Dictionary) -> void:
-	if BUILDING_SPECS[b["type"]].get("complex", false):
+	if BUILDING_SPECS[b["type"]].get("complex", false) or BUILDING_SPECS[b["type"]].has("grand"):
 		TerrainField.level_rect(b["pos"], float(b["yaw"]), float(b["w"]), float(b["d"]), float(b["pos"].y), 24.0,
 			func(x: float, z: float) -> bool: return roads.distance_to_roads(Vector3(x, 0.0, z), 12.0) < 12.0)
 
@@ -1699,6 +1727,8 @@ func _remove_building(bid: int, free_cells: bool) -> void:
 		_maps_dirty = true
 	if b["type"] == "metro_station":
 		_metro_station_removed(bid)
+	if BUILDING_SPECS[b["type"]].has("grand"):
+		CityGrowth.refresh(self)
 	building_removed.emit(bid)
 
 # ---------------------------------------------------------------------------
@@ -1961,7 +1991,7 @@ func _recompute_maps() -> void:
 		var spec: Dictionary = BUILDING_SPECS[b["type"]]
 		if spec.has("svc"):
 			var key: String = spec["svc"]
-			_splat(key, bp, float(spec["radius"]) * float(state.get("svc_scale", 1.0)) * budget_reach(budget_cat(b["type"])), 1.0 if key != "park" else (0.7 if b["type"] == "park" else 1.0), key == "park")
+			_splat(key, bp, float(spec["radius"]) * float(state.get("svc_scale", 1.0)) * budget_reach(budget_cat(b["type"])) * (1.0 + perk("reach")), 1.0 if key != "park" else (0.7 if b["type"] == "park" else 1.0), key == "park")
 		if b["type"] == "ind" and b["status"] == "active":
 			_splat("poll", bp, 70.0 + 10.0 * float(b["level"]), 0.32 * _poll_mult(b), true)
 		if spec.has("nimby") and b["status"] == "active":
@@ -2000,7 +2030,7 @@ func _recompute_maps() -> void:
 # ---------------------------------------------------------------------------
 const _B_KEYS := ["id", "type", "yaw", "level", "historical", "style", "w", "d", "h", "hmul", "area_mul", "cap_res", "cap_jobs",
 	"residents", "jobs", "fill", "zoned", "status", "build_t", "problem_t", "abandon_t", "burn_t", "lvl_progress",
-	"land_value", "happy", "has_power", "has_water", "has_goods", "name", "far_mult", "born", "fill_amt", "hagwon", "price", "school_q", "h_real", "decor"]
+	"land_value", "happy", "has_power", "has_water", "has_goods", "name", "far_mult", "born", "fill_amt", "hagwon", "price", "school_q", "h_real", "decor", "gp"]
 
 static func _enc(v):
 	if v is Vector3:
@@ -2212,6 +2242,7 @@ func load_dict(d: Dictionary) -> void:
 			_next_quay_id = maxi(_next_quay_id, qid + 1)
 			quays.append({"id": qid, "a": Vector3(float(e[1]), float(e[2]), float(e[3])), "b": Vector3(float(e[4]), float(e[5]), float(e[6])),
 				"deck_h": float(e[7]), "water_side": float(e[8])})
+	CityGrowth.refresh(self)
 	_recompute_maps()
 	_spawn_initial_vehicles(mini(target_vehicle_count(), 120))
 	_instant_tick()
@@ -2623,6 +2654,12 @@ func transit_upkeep() -> int:
 # ---------------------------------------------------------------------------
 # Scenarios
 # ---------------------------------------------------------------------------
+# The running scenario; the daily challenge brings its own definition
+func scenario_now() -> Dictionary:
+	if state["scenario"] == "daily":
+		return state.get("daily", {})
+	return scenario_def(state["scenario"])
+
 static func scenario_def(id: String) -> Dictionary:
 	for sc in SCENARIOS:
 		if sc["id"] == id:
@@ -2630,7 +2667,7 @@ static func scenario_def(id: String) -> Dictionary:
 	return {}
 
 func start_scenario(id: String) -> void:
-	var sc := scenario_def(id)
+	var sc := GameModes.daily(GameModes.today()) if id == "daily" else scenario_def(id)
 	if sc.is_empty():
 		return
 	if sc["base"] == "new":
@@ -2654,6 +2691,8 @@ func start_scenario(id: String) -> void:
 		state["milestone"] = 0
 		_update_milestones(true)
 	state["scenario"] = id
+	state["daily"] = sc if id == "daily" else {}
+	CityGrowth.refresh(self)
 	state["sc_start"] = int(state["day"])
 	state["sc_done"] = {}
 	state["sc_result"] = ""
@@ -2666,7 +2705,7 @@ func start_scenario(id: String) -> void:
 	world_changed.emit()
 
 func scenario_days_left() -> int:
-	var sc := scenario_def(state["scenario"])
+	var sc := scenario_now()
 	if sc.is_empty():
 		return 0
 	return maxi(0, int(sc["days"]) - (int(state["day"]) - int(state["sc_start"])))
@@ -2687,12 +2726,12 @@ func scenario_metric(m: String) -> float:
 				if b["type"] == t and b["status"] == "active":
 					n += 1
 			return float(n)
-	return 0.0
+	return CityAwards.metric(self, m)
 
 # Returns per-goal status for the HUD: [{label, value, target, state: "done"|"ok"|"pending"|"failed"}]
 func scenario_status() -> Array:
 	var out: Array = []
-	var sc := scenario_def(state["scenario"])
+	var sc := scenario_now()
 	if sc.is_empty():
 		return out
 	var done: Dictionary = state["sc_done"]
@@ -2714,7 +2753,7 @@ func scenario_status() -> Array:
 func _scenario_tick() -> void:
 	if state["scenario"] == "" or state["sc_result"] != "":
 		return
-	var sc := scenario_def(state["scenario"])
+	var sc := scenario_now()
 	if sc.is_empty():
 		return
 	var st := scenario_status()
@@ -2754,6 +2793,8 @@ func _scenario_tick() -> void:
 
 func _finish_scenario(won: bool, text: String) -> void:
 	state["sc_result"] = "win" if won else "lose"
+	if won:
+		CityAwards.count(self, "scenario")
 	push_news("[시나리오 %s] %s" % ["성공" if won else "실패", text], state["event_pos"], -1, "milestone")
 	scenario_finished.emit(won, text)
 
@@ -2764,6 +2805,12 @@ func end_scenario() -> void:
 # ---------------------------------------------------------------------------
 # Policies
 # ---------------------------------------------------------------------------
+# Lasting effects of the growth plan, national projects and the difficulty (CityGrowth.refresh adds them up)
+var perks := {}
+
+func perk(k: String) -> float:
+	return float(perks.get(k, 0.0))
+
 func policy(k: String) -> bool:
 	return (state["policies"] as Dictionary).get(k, false)
 
@@ -3004,7 +3051,10 @@ const CITY_EVENT_DEFS := {
 	"market": {"title": "[야시장] 전통시장 야시장 · 지역축제", "days": 2, "tourism_mul": 1.32, "trade_mul": 1.0, "transit_boost": 0.05, "power_mw": 10.0, "traffic_mul": 1.15, "color": Color(1.0, 0.48, 0.35)},
 	"airport": {"title": "[공항] 국제 노선 성수기 · 해외 관광객 급증", "days": 3, "tourism_mul": 1.65, "trade_mul": 1.25, "transit_boost": 0.09, "power_mw": 24.0, "traffic_mul": 1.24, "color": Color(0.45, 0.78, 1.0)},
 	"seaport": {"title": "[항만] 초대형 컨테이너선 입항 · 수출 호황", "days": 3, "tourism_mul": 1.15, "trade_mul": 1.45, "transit_boost": 0.03, "power_mw": 18.0, "traffic_mul": 1.18, "color": Color(0.25, 0.92, 0.65)},
-	"ktx": {"title": "[KTX] 연휴 특별 수송 · 광역 방문객 집중", "days": 2, "tourism_mul": 1.38, "trade_mul": 1.05, "transit_boost": 0.14, "power_mw": 16.0, "traffic_mul": 1.20, "color": Color(0.35, 0.88, 0.98)}
+	"ktx": {"title": "[KTX] 연휴 특별 수송 · 광역 방문객 집중", "days": 2, "tourism_mul": 1.38, "trade_mul": 1.05, "transit_boost": 0.14, "power_mw": 16.0, "traffic_mul": 1.20, "color": Color(0.35, 0.88, 0.98)},
+	"gp_wheel": {"title": "[불꽃축제] 강변 세계 불꽃축제", "days": 2, "tourism_mul": 1.60, "trade_mul": 1.0, "transit_boost": 0.10, "power_mw": 12.0, "traffic_mul": 1.22, "color": Color(1.0, 0.55, 0.75)},
+	"gp_palace": {"title": "[문화제] 왕궁 달빛 문화제", "days": 3, "tourism_mul": 1.55, "trade_mul": 1.0, "transit_boost": 0.08, "power_mw": 8.0, "traffic_mul": 1.12, "color": Color(1.0, 0.80, 0.40)},
+	"gp_arena": {"title": "[공연] 월드 투어 콘서트 · 전석 매진", "days": 2, "tourism_mul": 1.75, "trade_mul": 1.0, "transit_boost": 0.12, "power_mw": 34.0, "traffic_mul": 1.28, "color": Color(0.75, 0.45, 1.0)}
 }
 
 func trigger_city_event(kind: String = "") -> Dictionary:
@@ -3068,6 +3118,7 @@ func _fertility() -> float:
 	var f := 0.62 + 0.5 * (float(state["happiness"]) - 0.6) + 0.25 * float(state["school_avg"]) - 0.05 * maxf(0.0, float(state["pir"]) - 8.0)
 	if policy("birth"):
 		f *= 1.35
+	f *= maxf(0.2, 1.0 + perk("fert"))
 	return clampf(f, 0.25, 1.8)
 
 func _reconcile_cohorts(pop: int) -> void:
@@ -3127,7 +3178,8 @@ func _update_environment(tick_dt: float) -> void:
 	var local := minf(float(state["goods_prod"]) * 0.025, 18.0) * (0.6 if policy("dust") else 1.0) + (1.0 - float(state["traffic_flow"])) * 14.0 + minf(float(state["population"]) / 12000.0 * 2.5, 9.0) \
 		- float(state["transit_share"]) * 4.0
 	var target: float = float(PM_BASE[m]) + maxf(0.0, local) * (0.6 if policy("dust") else 1.0) + float(state["pm_event"]) * (0.5 if policy("dust") else 1.0) \
-		- (4.0 if policy("greenbelt") else 0.0) + CityCouncil.mod(self, "pm")
+		- (4.0 if policy("greenbelt") else 0.0) + CityCouncil.mod(self, "pm") + perk("pm")
+	target = maxf(4.0, target)
 	state["pm25"] = lerpf(float(state["pm25"]), target, 0.12 if tick_dt > 0.0 else 1.0)
 	_flood_tick(tick_dt)
 
@@ -3175,6 +3227,7 @@ const FLOOD_FALL: float = 22.0
 func _start_flood(peak: float, typhoon: bool) -> void:
 	state["flood_phase"] = "rising"
 	state["flood_t"] = 0.0
+	peak *= maxf(0.2, 1.0 + perk("flood"))
 	state["flood_peak"] = peak
 	state["flood_hits"] = 0
 	state["rain"] = 1.0
@@ -3250,6 +3303,7 @@ func _end_flood() -> void:
 		push_news("[침수 피해] 건물 %d동 침수 · %d동 사용 불가 · 복구비 ₩%s. 빗물펌프장으로 저지대를 보호하세요." % [hit, lost, _fmt(repair)], at, -1, "warn")
 	else:
 		push_news("강물 수위가 정상으로 돌아왔습니다. 침수 피해는 없었습니다.", at, -1, "info")
+		CityAwards.count(self, "dry")
 	_maps_dirty = true
 
 # ---------------------------------------------------------------------------
@@ -3460,6 +3514,13 @@ func _curve_owned(p0: Vector3, p3: Vector3, curve_mid) -> bool:
 # ---------------------------------------------------------------------------
 # Main loop
 # ---------------------------------------------------------------------------
+# Traffic keeps flowing behind the title screen while the city itself stands still
+func step_title(delta: float) -> void:
+	sig_clock += delta
+	_update_vehicles(delta)
+	route_deadline = Time.get_ticks_usec() + route_slice_usec
+	fleet.update(self, delta)
+
 func step_frame(delta: float, speed_mult: float) -> void:
 	var dt: float = delta * maxf(0.0, speed_mult)
 	if not _live:
@@ -3483,6 +3544,9 @@ func step_frame(delta: float, speed_mult: float) -> void:
 		_on_new_day()
 		_tick_shocks_day()
 		CityCouncil.on_day(self, true)
+		GrandProjects.on_day(self)
+		CityAwards.on_day(self)
+		GameModes.tick(self)
 	sig_clock += dt
 	_update_vehicles(dt)
 	route_deadline = Time.get_ticks_usec() + route_slice_usec
@@ -3685,6 +3749,8 @@ func _tick(tick_dt: float) -> void:
 	var wg_use: Dictionary = {}
 	var eff_pow := budget_eff("power")
 	var eff_wat := budget_eff("water")
+	var clean_mul := 1.0 + perk("clean")
+	var wat_mul := maxf(0.2, 1.0 + perk("water"))
 	var eff_gar := budget_eff("garbage")
 	var out_bid: int = int(state.get("outage_bid", -1)) if int(state.get("outage_days", 0)) > 0 else -1
 	var park_n := 0
@@ -3715,14 +3781,16 @@ func _tick(tick_dt: float) -> void:
 		var lvm := on * occ * (1.0 + 0.25 * float(b["level"] - 1))
 		if sp["pow"] > 0.0:
 			var pe: float = eff_pow if not sp.has("gar") else 1.0
+			if b["type"] == "wind" or b["type"] == "solar":
+				pe *= clean_mul
 			p_prod += sp["pow"] * on * us * pe
 			pg_prod[pg] = float(pg_prod.get(pg, 0.0)) + float(sp["pow"]) * on * us * pe
 		else:
 			p_use += -sp["pow"] * lvm
 			pg_use[pg] = float(pg_use.get(pg, 0.0)) - float(sp["pow"]) * lvm
 		if sp["wat"] > 0.0:
-			w_prod += sp["wat"] * on * us * eff_wat
-			wg_prod[wg] = float(wg_prod.get(wg, 0.0)) + float(sp["wat"]) * on * us * eff_wat
+			w_prod += sp["wat"] * on * us * eff_wat * wat_mul
+			wg_prod[wg] = float(wg_prod.get(wg, 0.0)) + float(sp["wat"]) * on * us * eff_wat * wat_mul
 		else:
 			var wu: float = -sp["wat"] * lvm
 			w_use += wu
@@ -3731,7 +3799,7 @@ func _tick(tick_dt: float) -> void:
 				sew_out += wu
 	# Urban Heat Island (도시열섬 °C): rises with impervious density, cooled by parks, trees & greenbelt
 	var green_ratio: float = clampf((float(park_n) * 4.0 + float(planted_trees.size()) * 0.08) / maxf(12.0, float(bld_n)), 0.0, 1.0)
-	var uhi: float = clampf(0.6 + minf(float(bld_n) / 900.0, 2.2) + minf(float(roads.segments.size()) / 800.0, 1.4) - green_ratio * 2.1 - (0.7 if policy("greenbelt") else 0.0), 0.2, 5.2)
+	var uhi: float = clampf(0.6 + minf(float(bld_n) / 900.0, 2.2) + minf(float(roads.segments.size()) / 800.0, 1.4) - green_ratio * 2.1 - (0.7 if policy("greenbelt") else 0.0) + perk("uhi"), 0.2, 5.2)
 	if int(state.get("heatwave_days", 0)) > 0:
 		uhi += 1.6
 		var heat_mul := 1.0 + 0.20 + uhi * 0.035   # +25%..+38% cooling electricity peak
@@ -3771,7 +3839,7 @@ func _tick(tick_dt: float) -> void:
 	var n_nogrid := 0
 	var n_lowpress := 0
 	# Garbage & sewage (grace period while the town is small)
-	var gar_prod := (float(state["population"]) * 0.012 + float(state["total_jobs"]) * 0.008) * (0.75 if policy("recycling") else 1.0)
+	var gar_prod := (float(state["population"]) * 0.012 + float(state["total_jobs"]) * 0.008) * (0.75 if policy("recycling") else 1.0) * maxf(0.2, 1.0 + perk("garbage"))
 	# part of the waste can leave the city by rail and barge (뉴욕: almost all of it goes to out-of-state landfills)
 	gar_prod *= 1.0 - clampf(float(state.get("garbage_export", 0.0)), 0.0, 0.95)
 	state["garbage_prod"] = gar_prod
@@ -3802,7 +3870,7 @@ func _tick(tick_dt: float) -> void:
 		"u_fire": 0, "u_health": 0, "u_police": 0}
 	var svc_upkeep_f := 0.0
 	var aging_f := 0.0
-	var mod_happy := CityCouncil.mod(self, "happy") - (0.03 if int(state["fiscal_stage"]) > 0 else 0.0)
+	var mod_happy := CityCouncil.mod(self, "happy") + perk("happy") - (0.03 if int(state["fiscal_stage"]) > 0 else 0.0)
 	var bmul := {"": 1.0}
 	for k in BUDGET_KEYS:
 		bmul[k] = budget(k)
@@ -3827,6 +3895,8 @@ func _tick(tick_dt: float) -> void:
 	var udt := tick_dt * float(slices)
 	# Re-zoning after a new station rebuilds buildings gradually instead of all in one frame
 	var far_budget := 8 if tick_dt > 0.0 else 0
+	var tod := 0.3 + perk("tod")
+	var school_mul := (1.15 if policy("edu_zone") else 1.0) * (1.0 + perk("school"))
 
 	for b in buildings:
 		n_it += 1
@@ -3835,6 +3905,8 @@ func _tick(tick_dt: float) -> void:
 		var btype: String = b["type"]
 		var sp: Dictionary = BUILDING_SPECS[btype]
 		var up_f: float = type_upkeep[btype]
+		if b.has("gp"):
+			up_f = 0.0   # a national project costs its stages while it is being built
 		svc_upkeep_f += up_f
 		if up_f > 0.0 and not b["zoned"] and not b.get("decor", false):
 			aging_f += up_f * CityCouncil.aging_factor(b, day_now)
@@ -3859,6 +3931,9 @@ func _tick(tick_dt: float) -> void:
 				b["build_t"] = rng.randf_range(32.0, 44.0)
 				push_news("%s 착공! 타워크레인이 올라갑니다." % b["name"], b["pos"], b["id"], "info")
 				building_updated.emit(b)
+			continue
+		if b["status"] == "building" and sp.has("grand"):
+			GrandProjects.tick(self, b, tick_dt)
 			continue
 		if b["status"] == "building":
 			b["build_t"] -= tick_dt
@@ -3943,7 +4018,7 @@ func _tick(tick_dt: float) -> void:
 		b["transit_acc"] = transit_access(b["pos"])
 		b["_trv"] = maps_version
 		# 역세권 up-zoning: FAR bonus up to +30 % within the station catchment
-		var fm := 1.0 + 0.3 * minf(sample_map("metro", b["pos"]), 1.0)
+		var fm := 1.0 + tod * minf(sample_map("metro", b["pos"]), 1.0)
 		if absf(fm - float(b["far_mult"])) > 0.06 and b["status"] == "active" and far_budget > 0:
 			far_budget -= 1
 			b["far_mult"] = fm
@@ -3968,7 +4043,7 @@ func _tick(tick_dt: float) -> void:
 				b["hagwon"] = hg
 				_maps_dirty = true
 		if is_res:
-			var sq := clampf((0.65 * minf(sample_map("edu", b["pos"]), 1.0) + 0.35 * minf(sample_map("hakwon", b["pos"]), 1.0)) * (1.15 if policy("edu_zone") else 1.0), 0.0, 1.0)
+			var sq := clampf((0.65 * minf(sample_map("edu", b["pos"]), 1.0) + 0.35 * minf(sample_map("hakwon", b["pos"]), 1.0)) * school_mul, 0.0, 1.0)
 			b["school_q"] = sq
 			b["price"] = _house_price(b, lv, sq, is_old)
 
@@ -4122,13 +4197,15 @@ func _tick(tick_dt: float) -> void:
 			push_news("버려진 건물이 붕괴되어 철거되었습니다.", bb["pos"], -1, "warn")
 		_remove_building(bid, true)
 
-	var svc_upkeep := int(round(svc_upkeep_f))
+	var cost_k := perk("cost")   # the difficulty and the daily twist weigh on everything but loans and imports
+	var svc_k := maxf(0.2, 1.0 + perk("svc_up") + cost_k)
+	var svc_upkeep := int(round(svc_upkeep_f * svc_k))
 	var all_f := maxf(1.0, float(pop + int(acc["com_jobs"]) + int(acc["off_jobs"]) + int(acc["ind_jobs"])))
 	state["unc_fire"] = float(acc["u_fire"]) / all_f
 	state["unc_health"] = float(acc["u_health"]) / maxf(1.0, float(pop))
 	state["unc_police"] = float(acc["u_police"]) / all_f
-	state["upkeep_aging"] = int(round(aging_f))
-	state["upkeep_admin"] = CityCouncil.admin_cost(pop)
+	state["upkeep_aging"] = int(round(aging_f * svc_k))
+	state["upkeep_admin"] = int(round(float(CityCouncil.admin_cost(pop)) * maxf(0.2, 1.0 + perk("admin") + cost_k)))
 	state["peak_pop"] = maxi(int(state["peak_pop"]), pop)   # a town that empties out keeps its obligations
 	state["upkeep_contract"] = CityCouncil.contract_cost(int(state["peak_pop"]), float(int(acc["u_fire"]) + int(acc["u_health"]) + int(acc["u_police"])), day_now - int(state["founded"]))
 	state["upkeep_extra"] = int(CityCouncil.mod(self, "cost"))
@@ -4147,7 +4224,7 @@ func _tick(tick_dt: float) -> void:
 			var rsp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
 			ru += maxi(1, int(seg["length"] / 10.0 * rsp["upkeep_10m"] * ROAD_UPKEEP_MUL * float(RoadNetwork.ELEV_UPKEEP_MUL[int(seg.get("elev", 0))])))
 		_road_upkeep_cache = ru
-	var road_upkeep := _road_upkeep_cache
+	var road_upkeep := int(round(float(_road_upkeep_cache) * maxf(0.2, 1.0 + perk("road_up") + cost_k)))
 
 	# Goods supply chain & regional trade hubs (항만 · 화물철도 · 공항)
 	state["cargo_terminals"] = terminals
@@ -4231,6 +4308,8 @@ func _tick(tick_dt: float) -> void:
 	var share := clampf(MAX_TRANSIT_SHARE * float(acc["transit_pop"]) / float(pop) * budget_reach("transit") * fare_elas + toll_boost, 0.0, MAX_TRANSIT_SHARE) if pop > 0 else 0.0
 	if policy("transit_free") and share > 0.0:
 		share = minf(0.75, share + 0.12)
+	if perk("transit") != 0.0:
+		share = clampf(share + perk("transit") * clampf(share / 0.08, 0.0, 1.0), 0.0, 0.80)
 	if bool(state.get("bus_priority", false)) and share > 0.0 and not bus_lines.is_empty():
 		share = minf(0.78, share + 0.05)
 	if not act_ev.is_empty() and share > 0.0:
@@ -4247,10 +4326,11 @@ func _tick(tick_dt: float) -> void:
 	# Economy (per day)
 	# Property tax (재산세) follows house prices
 	var prop_mul := clampf(0.9 + 0.2 * float(state["house_price"]) / 1500.0, 0.9, 1.4)
-	var inc_r := int(r_base * state["tax_res"] * TAX_K["res"] * prop_mul)
-	var inc_c := int(c_base * state["tax_com"] * TAX_K["com"])
-	var inc_i := int(i_base * state["tax_ind"] * TAX_K["ind"])
-	var inc_o := int(o_base * state["tax_off"] * TAX_K["off"])
+	var tax_k := maxf(0.2, 1.0 + perk("tax"))
+	var inc_r := int(r_base * state["tax_res"] * TAX_K["res"] * prop_mul * tax_k)
+	var inc_c := int(c_base * state["tax_com"] * TAX_K["com"] * tax_k)
+	var inc_i := int(i_base * state["tax_ind"] * TAX_K["ind"] * (tax_k + perk("tax_ind")))
+	var inc_o := int(o_base * state["tax_off"] * TAX_K["off"] * (tax_k + perk("tax_off")))
 	state["income_res"] = inc_r
 	state["income_com"] = inc_c
 	state["income_ind"] = inc_i
@@ -4270,6 +4350,7 @@ func _tick(tick_dt: float) -> void:
 	var loan_up := 0
 	for ln in state["loans"]:
 		loan_up += int(ln["daily"])
+	loan_up = int(round(float(loan_up) * maxf(0.2, 1.0 + perk("loan"))))
 	state["upkeep_loans"] = loan_up
 	state["daily_upkeep"] = road_upkeep + svc_upkeep + import_cost + int(state["upkeep_transit"]) + pol_up + loan_up \
 		+ int(state["upkeep_admin"]) + int(state["upkeep_contract"]) + int(state["upkeep_aging"]) + int(state["upkeep_extra"])
@@ -4291,6 +4372,7 @@ func _tick(tick_dt: float) -> void:
 	_congested_segs.clear()
 	var smart_sig := policy("smart_signal") or bool(state.get("signal_opt", false))
 	var freight_relief := 1.0 - freight_rail_share * 0.28
+	var road_mul := maxf(0.4, 1.0 + perk("road_cap"))
 	var flow_sum := float(maxi(0, total_segs - active_sids.size()))
 	for sid in active_sids.keys():
 		n_it += 1
@@ -4307,7 +4389,7 @@ func _tick(tick_dt: float) -> void:
 		var rsp: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
 		var cap: float = float(rsp["capacity"]) * (1.35 if int(seg.get("oneway", 0)) != 0 else 1.0)
 		var sigs := int(roads.is_signalized(int(seg["start_id"]))) + int(roads.is_signalized(int(seg["end_id"])))
-		cap *= 1.0 - 0.06 * float(sigs) * (0.6 if smart_sig else 1.0)
+		cap *= (1.0 - 0.06 * float(sigs) * (0.6 if smart_sig else 1.0)) * road_mul
 		var cg := tr / maxf(1.0, cap * maxf(0.4, float(seg["length"]) / 120.0)) * (0.85 if smart_sig else 1.0) * freight_relief
 		seg["congestion"] = cg
 		if cg > 0.0:
@@ -4350,9 +4432,10 @@ func _tick(tick_dt: float) -> void:
 	do_ += boost_o
 	dc += boost_c
 	di += boost_i
-	dr += CityCouncil.mod(self, "dem_r")
-	dc += CityCouncil.mod(self, "dem_c")
-	di += CityCouncil.mod(self, "dem_i")
+	dr += CityCouncil.mod(self, "dem_r") + perk("dem_r")
+	dc += CityCouncil.mod(self, "dem_c") + perk("dem_c")
+	di += CityCouncil.mod(self, "dem_i") + perk("dem_i")
+	do_ += perk("dem_o")
 	if not is_zone_unlocked(ZoneGrid.Zone.OFFICE):
 		di += do_ * 0.5
 	state["demand_r"] = clampf(dr, 0.0, 1.0)
@@ -4490,7 +4573,7 @@ func _tourism_income() -> int:
 	var ev: Dictionary = state.get("active_event", {})
 	if not ev.is_empty():
 		t = int(round(float(t) * float(ev.get("tourism_mul", 1.0))))
-	return t
+	return int(round(float(t) * maxf(0.2, 1.0 + perk("tourism"))))
 
 func _update_district_stats() -> void:
 	var out: Dictionary = {}
@@ -4624,6 +4707,7 @@ func _update_milestones(silent: bool) -> void:
 			state["treasury"] += m["reward"]
 			push_news("도시 등급 상승: %s! 보상 ₩%d · 새 건물이 해금되었습니다." % [m["name"], m["reward"]], state["event_pos"], -1, "milestone")
 			milestone_reached.emit(state["milestone"])
+	CityGrowth.sync_milestones(self)
 
 func push_news(text: String, pos: Vector3, bid: int, kind: String) -> void:
 	news.push_front({"text": text, "pos": pos, "bid": bid, "kind": kind, "day": state["day"]})

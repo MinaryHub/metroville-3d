@@ -220,11 +220,16 @@ func open(t: int) -> void:
 
 # As large as the screen allows (called by the HUD whenever its size changes)
 func fit(vp: Vector2) -> void:
-	var sz := Vector2(minf(1010.0, vp.x - 24.0), minf(624.0, vp.y - 24.0))
-	if hud.compact:   # the whole screen: half-covered buttons behind it only confuse
+	var sz := Vector2(minf(1010.0, vp.x - 24.0), 624.0)
+	var top := 68.0 + (vp.y - 68.0 - 98.0 - sz.y) * 0.5      # between the two rows of buttons
+	if hud.compact:       # the whole screen: half-covered buttons behind it only confuse
 		sz = Vector2(minf(1560.0, vp.x - 12.0), vp.y - 12.0)
+		top = 6.0
+	elif top < 68.0:      # no room there: the upper row stays clear, the lower one is covered
+		top = 68.0
+		sz.y = vp.y - 6.0 - top
 	window.offset_left = -sz.x * 0.5; window.offset_right = sz.x * 0.5
-	window.offset_top = -sz.y * 0.5; window.offset_bottom = sz.y * 0.5
+	window.offset_top = top - vp.y * 0.5; window.offset_bottom = top + sz.y - vp.y * 0.5
 
 func show_tab(t: int) -> void:
 	tab = clampi(t, 0, _pages.size() - 1)

@@ -5,7 +5,8 @@ extends RefCounted
 #   --preset=grand     one national project: MV_GRAND=<type>[:progress 0..1], MV_VIEW=yaw,pitch,distance, MV_LIGHT=night|sunset,
 #                      MV_HOVER=1: with the pointer on it, MV_INFO=<info view>
 #   --preset=wonders   all seven finished, seen together
-#   --preset=city      the sample city: MV_VIEW=dx,dz,yaw,pitch,distance, MV_LIGHT, MV_GLOW=1 (floodlit towers)
+#   --preset=city      the sample city: MV_VIEW=dx,dz,yaw,pitch,distance, MV_LIGHT, MV_GLOW=1 (floodlit towers), MV_MONTH=1..12
+#                      (what floats through the air)
 #   --preset=news      after three days, with the list of past news open
 
 static func apply(main: Node3D, arg: String) -> void:
@@ -65,6 +66,7 @@ static func apply(main: Node3D, arg: String) -> void:
 				main.hud.feed.toggle()
 
 static func _light(main: Node3D) -> void:
+	main.fx.month_shown = int(OS.get_environment("MV_MONTH"))
 	if OS.has_environment("MV_GLOW"):
 		(CityGrowth.data(main.sim)["have"] as Array).append("culture3")
 		CityGrowth.refresh(main.sim)

@@ -32,8 +32,7 @@ var _launches: Array = []            # {bid, t, node, flame, at}
 var _birds: MultiMeshInstance3D
 var _bird_t := 0.0
 var _bird_show := 0.0
-var _air: CPUParticles3D
-var _air_kind := ""
+var _air: SeasonAir
 
 func setup(s: CitySimulation, r: CityRenderer, c: SkylinesCamera, a: GameAudio, phone: bool) -> void:
 	sim = s
@@ -444,66 +443,17 @@ func _update_birds(dt: float, night: float) -> void:
 		(_birds.material_override as ShaderMaterial).set_shader_parameter("centre", c)
 
 # What floats around in the streets at this time of the year
-func _kind_now(night: float) -> String:
-	var st := sim.state
-	if float(st["rain"]) > 0.2:
-		return ""
-	if float(st["snow"]) > 0.3:
-		return "snow"
-	var mo := month_shown if month_shown > 0 else sim.month()
-	if mo == 4:
-		return "petal"
-	if mo == 10 or mo == 11:
-		return "leaf"
-	if mo >= 6 and mo <= 8 and night > 0.7:
-		return "firefly"
-	return ""
-
 func _update_air(night: float, near_ok: bool) -> void:
-	var kind := _kind_now(night) if near_ok and cam.current_distance() < 420.0 else ""
-	if kind == "":
-		if _air != null:
-			_air.emitting = false
-		return
+	var kind := ""
+	if near_ok and cam.current_distance() < SeasonAir.REACH:
+		kind = SeasonAir.kind_of(sim, month_shown if month_shown > 0 else sim.month(), night)
 	if _air == null:
-		_air = CPUParticles3D.new()
-		_air.local_coords = false
-		_air.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+		if kind == "":
+			return
+		_air = SeasonAir.new()
+		_air.setup(sim, cam, lite)
 		add_child(_air)
-	if kind != _air_kind:
-		_air_kind = kind
-		var q := QuadMesh.new()
-		var m := StandardMaterial3D.new()
-		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED if kind in ["firefly", "snow"] else BaseMaterial3D.SHADING_MODE_PER_PIXEL
-		m.cull_mode = BaseMaterial3D.CULL_DISABLED
-		m.vertex_color_use_as_albedo = true
-		_air.amount = {"snow": 700, "petal": 260, "leaf": 180, "firefly": 90}[kind] / (3 if lite else 1)
-		_air.lifetime = {"snow": 7.0, "petal": 8.0, "leaf": 6.0, "firefly": 6.0}[kind]
-		_air.gravity = Vector3(0, {"snow": -0.4, "petal": -0.35, "leaf": -0.8, "firefly": 0.0}[kind], 0)
-		_air.direction = Vector3(1, -0.3, 0.4)
-		_air.spread = 40.0 if kind != "firefly" else 180.0
-		_air.initial_velocity_min = {"snow": 1.2, "petal": 1.4, "leaf": 1.6, "firefly": 0.3}[kind]
-		_air.initial_velocity_max = {"snow": 3.0, "petal": 3.2, "leaf": 3.8, "firefly": 1.0}[kind]
-		_air.angular_velocity_min = -160.0
-		_air.angular_velocity_max = 160.0
-		var sz: float = {"snow": 0.22, "petal": 0.26, "leaf": 0.42, "firefly": 0.30}[kind]
-		q.size = Vector2(sz, sz * (1.0 if kind != "petal" else 0.7))
-		m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-		m.billboard_keep_scale = true
-		_air.color = {"snow": Color(0.95, 0.97, 1.0), "petal": Color(1.0, 0.74, 0.83), "leaf": Color(0.90, 0.46, 0.14), "firefly": Color(0.80, 1.0, 0.40)}[kind]
-		if kind == "firefly":
-			m.emission_enabled = true
-			m.emission = Color(0.75, 1.0, 0.35)
-			m.emission_energy_multiplier = 3.0
-		q.material = m
-		_air.mesh = q
-	var cd := cam.current_distance()
-	var f := cam.global_position.lerp(cam.target, 0.72)
-	var ground := TerrainField.sample_height(f.x, f.z)
-	var half := clampf(cd * 0.42, 26.0, 130.0)
-	_air.emission_box_extents = Vector3(half, 12.0 if _air_kind != "firefly" else 3.0, half)
-	_air.global_position = Vector3(f.x, ground + (16.0 if _air_kind != "firefly" else 3.5), f.z)
-	_air.emitting = true
+	_air.update(kind)
 
 func update(dt: float, night: float, moving: bool, air: bool) -> void:
 	dt = minf(dt, 0.1) if not hold else 0.0

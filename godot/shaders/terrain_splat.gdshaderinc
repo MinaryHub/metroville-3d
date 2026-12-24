@@ -310,6 +310,7 @@ void fragment() {
 	// Eyes see little colour by moonlight
 	col = mix(col, vec3(dot(col, vec3(0.30, 0.52, 0.18))) * vec3(0.84, 0.95, 1.10), 0.62 * city_night * (1.0 - overlay_strength) * (1.0 - map_mode));
 	ALBEDO = col;
+	wet_mask *= 1.0 - 0.8 * city_night;      // (else the moon draws a glowing line along the river)
 	ROUGHNESS = mix(0.90 - 0.10 * rock_mask, 0.42, wet_mask);
 	METALLIC = 0.0;
 	// Street light spilling over the ground at night

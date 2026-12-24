@@ -102,6 +102,8 @@ const TOWER_TINTS := [
 func _init() -> void:
 	_init_materials()
 
+var _by_day: Dictionary = {}      # colours of the green materials in daylight
+
 func set_night_factor(night_val: float) -> void:
 	mat_lamp_glow.emission_energy_multiplier = lerpf(0.5, 4.5, night_val)
 	mat_sky_lobby.emission_energy_multiplier = lerpf(0.05, 2.2, night_val)
@@ -109,6 +111,13 @@ func set_night_factor(night_val: float) -> void:
 		mat_neon_red.emission_energy_multiplier = lerpf(0.4, 5.5, night_val)
 	for m in mat_sign_cols:
 		m.emission_energy_multiplier = lerpf(0.0, 1.6, night_val)
+	# by moonlight lawns and hedges are as grey as the meadow next to them (phones: plain_paint.gdshader)
+	for m in [mat_lawn, mat_park_turf, mat_hedge]:
+		if not _by_day.has(m):
+			_by_day[m] = m.albedo_color
+		var c: Color = _by_day[m]
+		var l := c.r * 0.30 + c.g * 0.52 + c.b * 0.18
+		m.albedo_color = c.lerp(Color(l * 0.86, l * 0.95, l * 1.08), 0.7 * night_val)
 	GrandModels.set_night(night_val)
 
 # ---------------------------------------------------------------------------

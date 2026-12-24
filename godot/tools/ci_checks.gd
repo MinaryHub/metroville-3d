@@ -8,7 +8,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 179
+const EXPECTED_CHECKS := 180
 const SECTIONS := ["demo_city", "bank", "council", "districts_and_hanok", "utility_lines",
 	"fire_dispatch", "traffic", "commute", "dust_scenario", "save_roundtrip",
 	"backup_and_restore", "stage1_controls", "audio_synth", "mobile_large_city", "stage3_diagnostics_and_transit",
@@ -1345,6 +1345,20 @@ func front_end() -> void:
 		if code.find("uniform") < 0 or code.find(" %s =" % k) < 0:
 			films[k] = "shader"
 	check("front.photo_looks", films.is_empty() and is_equal_approx(PhotoMode.mm_of(PhotoMode.fov_of(50.0)), 50.0), str(films))
+	# what floats through the air each month, and fireflies only where there is grass
+	sim.state["rain"] = 0.0
+	sim.state["snow"] = 0.0
+	var air := [SeasonAir.kind_of(sim, 4, 0.0), SeasonAir.kind_of(sim, 7, 1.0), SeasonAir.kind_of(sim, 7, 0.0), SeasonAir.kind_of(sim, 10, 1.0)]
+	sim.state["rain"] = 1.0
+	air.append(SeasonAir.kind_of(sim, 7, 1.0))
+	sim.state["rain"] = 0.0
+	var town: Vector3 = sim.buildings[0]["pos"]
+	var astray := 0
+	var spots := SeasonAir.grass_near(sim, town, 400.0)
+	for q in spots:
+		if sim.roads.distance_to_roads(town + q, 24.0) < 24.0 or TerrainField.is_water(town.x + q.x, town.z + q.z):
+			astray += 1
+	check("front.season_air", air == ["petal", "firefly", "", "leaf", ""] and spots.size() > 10 and astray == 0, "%s %d places" % [air, spots.size()])
 
 func icon_names() -> Dictionary:
 	var out := {}

@@ -633,15 +633,14 @@ func refresh_telemetry(sim: CitySimulation) -> void:
 	var hh: int = int(floor(s["time_hours"])) % 24
 	var mm: int = int(floor((s["time_hours"] - floor(s["time_hours"])) * 60.0))
 	_lbl_city.text = s["city_name"]
-	var pk: String = str(s.get("peak_phase", "평시"))
-	var pk_tag := (" · " + pk) if pk != "평시" else ""
+	var pk_tag: String = {"출근 첨두": " · 출근길", "퇴근 첨두": " · 퇴근길", "행사 집중": " · 행사 중"}.get(str(s.get("peak_phase", "평시")), "")
 	var ev_d: Dictionary = s.get("active_event", {})
 	var ev_tag := (" · " + str(ev_d.get("title", "")).split("·")[0].strip_edges()) if not ev_d.is_empty() else ""
 	if compact:
 		var ds: String = sim.date_string()
 		_lbl_date.text = "%s · %02d:%02d" % [ds.substr(ds.find("년") + 1).strip_edges(), hh, mm]
 	else:
-		_lbl_date.text = "%s · %02d:%02d%s" % [sim.date_string(), hh, mm, pk_tag]
+		_lbl_date.text = "%s · %02d:%02d" % [sim.date_string(), hh, mm]
 		_lbl_date.tooltip_text = "%s · %s · %02d:%02d%s%s" % [sim.date_string(), sim.season_name(), hh, mm, pk_tag, ev_tag]
 	var pm: float = s["pm25"]
 	var g := CitySimulation.pm_grade(pm)
@@ -649,7 +648,7 @@ func refresh_telemetry(sim: CitySimulation) -> void:
 	if s["flood_phase"] != "": wx = " · 홍수 +%.1fm" % float(s["flood_level"])
 	elif float(s["rain"]) > 0.2: wx = " · 비"
 	elif float(s["snow"]) > 0.3: wx = " · 눈"
-	_lbl_env.text = "초미세먼지 %d %s%s" % [int(pm), g, wx]
+	_lbl_env.text = "초미세먼지 %d %s%s" % [int(pm), g, wx if wx != "" else pk_tag]      # (there is room for one of them)
 	_tint(_lbl_env, {"좋음": Color(0.45, 0.75, 1.0), "보통": Color(0.45, 0.92, 0.55), "나쁨": Color(1.0, 0.70, 0.30), "매우나쁨": Color(1.0, 0.40, 0.40)}[g])
 	if _stats_panel.visible:
 		_refresh_stats(sim)
@@ -667,7 +666,7 @@ func refresh_telemetry(sim: CitySimulation) -> void:
 		_lbl_pop_d.text = "" if dp == 0 else "%s%s" % ["▲" if dp > 0 else "▼", _fmt_num(absi(dp))]
 		_tint(_lbl_pop_d, Color(0.45, 0.92, 0.55) if dp > 0 else Color(1.0, 0.55, 0.50))
 	var net: int = s["daily_net"]
-	_lbl_income.text = "%s₩%s/일" % ["+" if net >= 0 else "", _fmt_num(net)]
+	_lbl_income.text = "%s₩%s/일" % ["+" if net >= 0 else "-", _fmt_num(absi(net))]
 	_tint(_lbl_income, Color(0.45, 0.92, 0.55) if net >= 0 else Color(1.0, 0.45, 0.42))
 	_lbl_happy.text = "%d%%" % int(s["happiness"] * 100.0)
 	for k in ["r", "c", "i", "o"]:
@@ -1525,7 +1524,7 @@ func _show_roll(key: String) -> void:
 	if key == "pop":
 		_lbl_pop.text = _fmt_num(v)
 	else:
-		_lbl_money.text = "₩" + _fmt_num(v) if _sim == null or not GameModes.creative(_sim) else "₩ 무제한"
+		_lbl_money.text = ("-₩" if v < 0 else "₩") + _fmt_num(absi(v)) if _sim == null or not GameModes.creative(_sim) else "₩ 무제한"
 
 func _roll_step(delta: float) -> void:
 	for key in _roll.keys():

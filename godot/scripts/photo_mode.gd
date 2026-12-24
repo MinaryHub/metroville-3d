@@ -109,8 +109,13 @@ func _build() -> void:
 	_msg.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_msg.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_msg.offset_top = 20
-	_msg.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.75))
-	_msg.add_theme_constant_override("outline_size", 6)
+	var plate := StyleBoxFlat.new()
+	plate.bg_color = Color(0.03, 0.05, 0.09, 0.66)
+	plate.set_corner_radius_all(10)
+	plate.set_content_margin_all(8)
+	plate.content_margin_left = 16
+	plate.content_margin_right = 16
+	_msg.add_theme_stylebox_override("normal", plate)
 	root.add_child(_msg)
 	_thumb = TextureRect.new()
 	_thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE

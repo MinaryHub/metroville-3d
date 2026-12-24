@@ -127,6 +127,10 @@ var _staged_press_pos: Vector2 = Vector2.ZERO
 var quick: QuickTools
 var photo: PhotoMode
 var fx: CityFX
+var alerts: AlertLayer
+var tune := AutoTune.new()           # phones: resolution and quality follow what the phone can do
+var perf: PerfCheck
+var _tune_last := 0
 var _stroke_from := Vector2.INF      # where the press that started a road / line was
 var _no_click_until: int = 0
 var _hold_t0: int = 0
@@ -313,7 +317,11 @@ func _ready() -> void:
 		(sg as Signal).connect(func(_a = null): ground.mark())
 	sim.building_added.connect(func(_b): _probe_dirty = true)
 	sim.building_added.connect(func(b): renderer.note_building(b))
-	hud.quality_changed.connect(func(q): _auto_q = false; _apply_quality(q, true))
+	hud.quality_changed.connect(_choose_quality)
+	perf = PerfCheck.new()
+	perf.setup(self)
+	add_child(perf)
+	hud.perf_requested.connect(perf.start)
 	hud.ui_size_changed.connect(func(i): _apply_ui_scale(i); _save_setting("ui", "size", i); hud.set_ui_size_label(i))
 	hud.set_ui_size_label(_load_ui_size())
 	hud.cancel_requested.connect(_cancel_action)
@@ -380,6 +388,14 @@ func _ready() -> void:
 	hud.model_builder = renderer.B
 	hud.goals.bind(sim)
 	hud.goals.go_requested.connect(_go_to)
+	alerts = AlertLayer.new()
+	alerts.setup(hud, sim, cam, renderer)
+	alerts.go_requested.connect(_go_to)
+	hud.cure_requested.connect(func(bid):
+		var ill := sim.get_building(bid)
+		hud.close_inspector()
+		if not ill.is_empty():
+			alerts.open_for(ill))
 	hud.goals.pick_site_requested.connect(_pick_grand_site)
 	hud.goals.cheer.connect(func(kind): if not _booting: audio.play({"award": "award", "grade": "coin"}.get(kind, "milestone")))
 	hud.council.continue_requested.connect(_continue_game)
@@ -513,6 +529,7 @@ func _on_world_changed() -> void:
 	_probe_timer = 0.5
 	if _booting:
 		return   # startup builds the world itself, in slices
+	_tune_new_city()
 	if sim.buildings.size() < 250:
 		renderer.rebuild_world(sim)
 		return
@@ -825,10 +842,19 @@ func _go_to(go: Dictionary) -> void:
 		return
 	hud.close_panels()
 	if go.has("goals"):
+		if go.has("grand"):
+			hud.goals.pick_project(go["grand"])
 		hud.goals.open(int(go["goals"]))
 		return
 	if go.has("panel"):
 		hud.open_panel_by_key(go["panel"])
+		return
+	if go.has("alert"):
+		hud.close_inspector()
+		var at := alerts.open_kind(go["alert"])
+		if at != Vector3.INF:
+			_stop_follow(false)
+			cam.fly_to(at, clampf(cam.distance, 260.0, 520.0))
 		return
 	if go.has("tool"):
 		quick.open_item(go["tool"][0], go["tool"][1], int(go["tool"][2]))
@@ -1298,7 +1324,9 @@ func _process(delta: float) -> void:
 	if _zones_dirty:
 		_zones_dirty = false
 		renderer.refresh_zones(sim)
-	if _auto_q:
+	if tune.on:
+		_tune_tick()
+	elif _auto_q:
 		_auto_quality_tick(delta)
 	renderer.stream_focus = cam.target
 	var pt := Time.get_ticks_usec()
@@ -1391,8 +1419,8 @@ func _process(delta: float) -> void:
 		pt = _pmark("1s_transit", pt)
 		renderer.refresh_road_flags(sim)
 		pt = _pmark("1s_roadflags", pt)
-		renderer.refresh_icons(sim)
-		pt = _pmark("1s_icons", pt)
+		renderer.refresh_status(sim)
+		pt = _pmark("1s_status", pt)
 		renderer.refresh_infoview(sim)
 		pt = _pmark("1s_infoview", pt)
 		renderer.refresh_zones(sim)
@@ -2129,6 +2157,8 @@ func _cancel_action() -> bool:
 		ai_panel.toggle(false)
 	elif hud.close_panels():
 		pass
+	elif alerts.card.visible:
+		alerts.close()
 	elif _tool != "" and _tool != "inspect":
 		hud.reset_tools()
 		hud.show_inspector({})
@@ -2154,8 +2184,10 @@ func _notification(what: int) -> void:
 			_end_drag_action(false)
 			# Android may kill a backgrounded app without warning: keep the city safe
 			_autosave()
+			_save_tune()
 		NOTIFICATION_WM_CLOSE_REQUEST:
 			_autosave()   # closing the window must not lose the last minutes
+			_save_tune()
 
 func _input(event: InputEvent) -> void:
 	# Finish any active drag stroke even if the finger/button is released over a HUD panel.
@@ -2384,6 +2416,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			if was_world and _tool == "inspect" and cam.left_drag_moved_px < 8.0:
 				if Time.get_ticks_msec() < _no_click_until:
 					return
+				if alerts.tap(mb.position):
+					_stop_follow(false)
+					_clear_route_view()
+					return
+				alerts.close()
 				if _iso_mode != "":
 					var ih := _raycast_ground(mb.position)
 					if ih["hit"]:
@@ -3682,8 +3719,12 @@ func _open_spot(from: Vector3) -> Vector3:
 
 func _load_quality() -> int:
 	var cfg := ConfigFile.new()
-	if cfg.load(SETTINGS_PATH) == OK and cfg.has_section_key("graphics", "quality"):
-		return clampi(int(cfg.get_value("graphics", "quality", 2)), 0, 3)
+	var known := cfg.load(SETTINGS_PATH) == OK
+	var saved := clampi(int(cfg.get_value("graphics", "quality", 2)), 0, 3) if known and cfg.has_section_key("graphics", "quality") else -1
+	if is_mobile() and OS.get_cmdline_user_args().is_empty():
+		return _load_phone_quality(cfg, saved)
+	if saved >= 0:
+		return saved
 	# First launch. Scripted runs (screenshots, tests) keep the fixed default so their output is comparable.
 	if not OS.get_cmdline_user_args().is_empty():
 		return 1 if OS.has_feature("mobile") else 2
@@ -3693,7 +3734,7 @@ func _load_quality() -> int:
 # Starting point from the GPU kind; _auto_quality_tick then measures real frame rate and steps down if needed
 func _detect_quality() -> int:
 	if is_mobile():
-		return 0
+		return AutoTune.tier(RenderingServer.get_video_adapter_name(), int(OS.get_memory_info().get("physical", 0)))
 	if RenderingServer.get_rendering_device() == null:
 		return 1
 	match RenderingServer.get_video_adapter_type():
@@ -3730,6 +3771,70 @@ func _auto_quality_tick(delta: float) -> void:
 		return
 	_auto_q = false
 	_save_quality(_quality)
+
+# ---- phones: AutoTune ----
+# Earlier versions wrote the lowest level for every phone; any other level was the player's own choice and stays.
+func _load_phone_quality(cfg: ConfigFile, saved: int) -> int:
+	tune.on = bool(cfg.get_value("graphics", "auto", saved <= 0))
+	if not tune.on:
+		return maxi(saved, 0)
+	tune.refresh = DisplayServer.screen_get_refresh_rate()
+	var fail := str(cfg.get_value("graphics", "auto_fail", "")).split("|")      # version | level | when
+	if fail.size() == 3 and fail[0] == GameVersion.string() and Time.get_unix_time_from_system() - float(fail[2]) < 7.0 * 86400.0:
+		tune.ceiling = maxi(0, int(fail[1]) - 1)
+	var q := int(cfg.get_value("graphics", "auto_level", -1))
+	tune.begin(clampi(q if q >= 0 else _detect_quality(), 0, maxi(tune.ceiling, 0)), float(cfg.get_value("graphics", "auto_scale", 0.0)) if q >= 0 else 0.0)
+	return tune.level
+
+func _choose_quality(q: int) -> void:
+	_auto_q = false
+	tune.on = q < 0
+	_save_setting("graphics", "auto", tune.on)
+	if tune.on:
+		tune.refresh = DisplayServer.screen_get_refresh_rate()
+		tune.ceiling = AutoTune.TOP
+		tune.begin(mini(_quality, AutoTune.TOP))
+		_apply_quality(tune.level, false)
+		hud.toast("화질을 휴대폰 성능에 맞춰 자동으로 조절합니다")
+		return
+	_apply_quality(q, true)
+
+func _tune_tick() -> void:
+	var now := Time.get_ticks_usec()
+	var sec := float(now - _tune_last) / 1000000.0
+	_tune_last = now
+	if sec > 1.0 or perf.running or photo.active:
+		tune.rest(2.0)
+		return
+	var act := tune.frame(sec)
+	if act.has("level"):
+		_save_setting("graphics", "auto_fail", "%s|%d|%d" % [GameVersion.string(), tune.level + 1, int(Time.get_unix_time_from_system())])
+		_apply_quality(tune.level, false)
+		_save_tune()
+		hud.toast("화면이 느려져 화질을 '%s'%s 낮췄습니다. 설정에서 바꿀 수 있습니다." % [QUALITY_NAMES[tune.level], Josa.pick(QUALITY_NAMES[tune.level], "으로/로")])
+	elif act.has("scale"):
+		get_viewport().scaling_3d_scale = tune.scale
+	if hud._menu_panel.visible and Engine.get_process_frames() % 30 == 0:
+		hud.set_quality_note("지금 %s · 3D 해상도 %d%% · %dfps%s" % [QUALITY_NAMES[tune.level], roundi(tune.scale * 100.0), roundi(tune.fps),
+			" · 다음에 도시를 열 때 '%s'%s 올립니다" % [QUALITY_NAMES[tune.want], Josa.pick(QUALITY_NAMES[tune.want], "으로/로")] if tune.want >= 0 else ""])
+
+func _save_tune() -> void:
+	if tune.on:
+		_save_setting("graphics", "auto_level", tune.level if tune.want < 0 else tune.want)
+		_save_setting("graphics", "auto_scale", tune.scale if tune.want < 0 else 0.0)
+
+# A new city is about to be built anyway: the moment for a better level
+func _tune_new_city() -> void:
+	if not tune.on:
+		return
+	if tune.want >= 0:
+		tune.begin(tune.want)
+		var was := _busy
+		_busy = true                     # (no rebuild of its own)
+		_apply_quality(tune.level, false)
+		_busy = was
+	_save_tune()
+	tune.rest(8.0)
 
 func _save_quality(q: int) -> void:
 	_save_setting("graphics", "quality", q)
@@ -3836,7 +3941,6 @@ func _apply_quality(q: int, save: bool) -> void:
 	renderer.forest_vis_range = 5200.0
 	renderer.road_stream_near = CityRenderer.ROAD_STREAM_NEAR
 	renderer.road_area_budget_usec = 8000
-	renderer.max_icons = 400
 	renderer.greens.radius = [700.0, 950.0, 1300.0, 1700.0][q]
 	renderer.greens.density = [0.6, 0.85, 1.0, 1.15][q]
 	renderer.greens.cars = true
@@ -3844,6 +3948,7 @@ func _apply_quality(q: int, save: bool) -> void:
 	renderer.greens.budget_usec = 2500
 	renderer.B.mobile_simple = false
 	renderer.B.no_labels = false
+	renderer.near_models = false
 	renderer.B.set_leaf_cards(q >= 1 and not is_mobile() and RenderingServer.get_rendering_device() != null)
 	renderer.head_beams = q >= 1
 	renderer.lean_lamps = is_mobile()
@@ -3876,7 +3981,7 @@ func _apply_quality(q: int, save: bool) -> void:
 	renderer.B.set_lite_shaders(lite, is_mobile() and q <= 2)
 	for m in [terrain_mat, outer_mat, water_mat]:
 		BuildingBuilder.set_lite_shader(m, lite)
-	hud.set_quality_label(QUALITY_NAMES[q], q)
+	hud.set_quality_label(QUALITY_NAMES[q], q, tune.on)
 	if save:
 		_save_quality(q)
 		hud.toast("그래픽 품질: %s" % QUALITY_NAMES[q])
@@ -3893,7 +3998,7 @@ var _shadow_cap: float = 7000.0
 
 func _apply_mobile_quality(q: int, vp: Viewport) -> void:
 	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-	vp.scaling_3d_scale = [0.45, 0.58, 0.75, 1.0][q]
+	vp.scaling_3d_scale = tune.scale if tune.on else [0.45, 0.58, 0.75, 1.0][q]
 	vp.msaa_3d = Viewport.MSAA_2X if q >= 3 else Viewport.MSAA_DISABLED
 	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if q == 2 else Viewport.SCREEN_SPACE_AA_DISABLED
 	vp.use_taa = false
@@ -3917,6 +4022,10 @@ func _apply_mobile_quality(q: int, vp: Viewport) -> void:
 	renderer.simple_buildings_from = [0, 400, 2500, CityRenderer.SIMPLE_BUILDINGS_FROM][q]
 	renderer.B.mobile_simple = q <= 1
 	renderer.B.no_labels = q <= 1
+	renderer.near_models = true
+	renderer.near.radius = [165.0, 215.0, 260.0, 300.0][q]
+	renderer.near.from_dist = [380.0, 480.0, 560.0, 640.0][q]
+	renderer.near.budget_usec = [2200, 2800, 3500, 4000][q]
 	renderer.head_beams = q >= 2
 	renderer.forest_scale = [0.08, 0.22, 0.50, 1.0][q]
 	renderer.greens.radius = [380.0, 520.0, 750.0, 1000.0][q]
@@ -3927,7 +4036,6 @@ func _apply_mobile_quality(q: int, vp: Viewport) -> void:
 	renderer.forest_vis_range = [2200.0, 3200.0, 4200.0, 5200.0][q]
 	renderer.road_stream_near = [1800.0, 2000.0, 2200.0, CityRenderer.ROAD_STREAM_NEAR][q]
 	renderer.road_area_budget_usec = [4000, 5000, 6500, 8000][q]
-	renderer.max_icons = [60, 120, 240, 400][q]
 	renderer.veh_cap = [45, 95, 160, 220][q]
 	if sim != null:
 		sim.vehicle_limit = [50, 100, 170, 260][q]
@@ -3941,12 +4049,14 @@ func _apply_mobile_quality(q: int, vp: Viewport) -> void:
 
 func _rebuild_for_quality() -> void:
 	_busy = true
-	loading.set_progress(0.05, "그래픽 설정 적용 중…")
-	loading.visible = true
-	loading.modulate = Color(1, 1, 1, 1)
+	loading.reset("그래픽 설정 적용 중…")
 	await renderer.rebuild_world_async(sim, func(f: float, t: String): loading.set_progress(0.05 + 0.90 * f, t))
-	loading.visible = false
 	_busy = false
+	tune.rest(5.0)
+	if OS.get_cmdline_user_args().size() > 0:
+		loading.visible = false   # scripted runs / screenshots: no fade
+	else:
+		loading.finish()
 
 # ---------------------------------------------------------------------------
 # Headless screenshot presets (CI / docs)
@@ -4654,7 +4764,7 @@ func _parse_cli_screenshot_args() -> void:
 				ShotPresets.effect(self, OS.get_environment("MV_FX"))
 			"--preset=title", "--preset=titlenew", "--preset=titledaily", "--preset=titlescenario", "--preset=newcard":
 				ShotPresets.title(self, arg)
-			"--preset=goals0", "--preset=goals1", "--preset=goals2", "--preset=goals3", "--preset=goalscard", "--preset=goalsbanner":
+			"--preset=goals0", "--preset=goals1", "--preset=goals2", "--preset=goals3", "--preset=goals4", "--preset=goalscard", "--preset=goalsbanner":
 				ShotPresets.goals(self, arg)
 			"--preset=newcity":
 				_start_new_city()
@@ -4696,7 +4806,7 @@ func _parse_cli_screenshot_args() -> void:
 				sim.place_service("cargo_rail", cr_pos, 0.0)
 				sim.place_service("airport", ap_pos, 0.0)
 				sim.run_tick(0.0)
-				renderer.refresh_icons(sim)
+				renderer.refresh_status(sim)
 				hud.refresh_telemetry(sim)
 				hud.select_tool_external("urban")
 				_on_tool_selected("select", "")
@@ -4720,7 +4830,7 @@ func _parse_cli_screenshot_args() -> void:
 				sim.run_tick(0.0)
 				_light_mode = LightPreset.SUNSET
 				_apply_lighting()
-				renderer.refresh_icons(sim)
+				renderer.refresh_status(sim)
 				hud.refresh_telemetry(sim)
 				if not bp_b.is_empty():
 					hud.show_inspector(bp_b)

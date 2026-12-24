@@ -3,11 +3,12 @@ extends RefCounted
 
 # More --preset=... views for the headless screenshots (see main_city.gd, _parse_cli_screenshot_args).
 #   --preset=grand     one national project: MV_GRAND=<type>[:progress 0..1], MV_VIEW=yaw,pitch,distance, MV_LIGHT=night|sunset,
-#                      MV_HOVER=1: with the pointer on it, MV_INFO=<info view>
+#                      MV_HOVER=1: with the pointer on it, MV_INFO=<info view>, MV_GPL=1|2: extended, 1+: the second being built
 #   --preset=wonders   all seven finished, seen together
 #   --preset=city      the sample city: MV_VIEW=dx,dz,yaw,pitch,distance, MV_LIGHT, MV_GLOW=1 (floodlit towers), MV_MONTH=1..12
 #                      (what floats through the air)
 #   --preset=news      after three days, with the list of past news open
+#   --preset=goals<n>  page n (0..4) of the goals window; MV_POL=first|vote|term|joint: what the elections stand at
 
 static func apply(main: Node3D, arg: String) -> void:
 	match arg:
@@ -95,6 +96,10 @@ static func build(main: Node3D, btype: String, progress: float = 1.0) -> Diction
 		b["gp"]["s"] = int(s)
 		b["gp"]["t"] = (s - floorf(s)) * GrandProjects.stage_len(b)
 		b["gp"]["k"] = int(progress * 24.0)
+	if OS.has_environment("MV_GPL"):      # extensions: 1, 2, or 1+ for "the second one is being built"
+		b["gpl"] = int(OS.get_environment("MV_GPL"))
+		if OS.get_environment("MV_GPL").ends_with("+"):
+			b["gpx"] = {"t": 30.0, "k": 0}
 	CityGrowth.refresh(sim)
 	sim.building_added.emit(b)
 	return b
@@ -111,7 +116,7 @@ static func free_site(sim: CitySimulation, btype: String) -> Dictionary:
 				return ev
 	return {}
 
-# The goals window with a city that has something to show (tab 0..3), or just the card at the edge ("card")
+# The goals window with a city that has something to show (tab 0..4), or just the card at the edge ("card")
 static func goals(main: Node3D, arg: String) -> void:
 	var sim: CitySimulation = main.sim
 	main.cam.set_downtown_view()
@@ -132,11 +137,30 @@ static func goals(main: Node3D, arg: String) -> void:
 		var g := build(main, gp[0], float(gp[1]) if gp.size() > 1 else 1.0)
 		main.hud.goals._gp_sel = str(g.get("type", "gp_wheel"))
 	main.hud.goals._next_scan = 0
+	if OS.has_environment("MV_POL"):
+		_politics(sim, OS.get_environment("MV_POL"))
 	if kind.is_valid_int():
 		main.hud.goals.open(int(kind))
 	elif kind == "banner":
 		main.hud.goals.banner("trophy", GoalsUI.GOLD, "", "업적 달성 · 스카이라인", "80m 넘는 건물 10동  ·  발전 점수 +1", {"goals": 2})
 	main.hud.refresh_telemetry(sim)
+
+# MV_POL=first (pledges to choose), vote (before an election), term (pledges to keep), joint (after a lost one)
+static func _politics(sim: CitySimulation, how: String) -> void:
+	CityPolitics.on_day(sim)
+	var d := CityPolitics.data(sim)
+	if how == "vote":
+		sim.state["day"] = int(d["vote"]) - 3
+		CityPolitics.on_day(sim)
+	for i in [0, 3, 4]:
+		CityPolitics.toggle(sim, i)
+	if how in ["term", "joint"]:
+		CityPolitics.confirm(sim)
+		d["pledges"][0]["kept"] = true
+		d["hist"] = [{"year": 2026, "share": 56.2, "win": true, "rival": "한가람", "kept": 2, "of": 3}, {"year": 2027, "share": 47.9, "win": false, "rival": "서다온", "kept": 0, "of": 3}]
+	if how == "joint":
+		d["joint"] = true
+		(d["pledges"] as Array).append({"m": "flow", "target": 94.0, "from": 80.0, "lv": 1, "kept": false, "rival": true})
 
 static func title(main: Node3D, arg: String) -> void:
 	if arg == "--preset=newcard":

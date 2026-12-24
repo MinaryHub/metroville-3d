@@ -1,16 +1,17 @@
 class_name GoalsUI
 extends RefCounted
 
-# Everything the player works towards, in one window with four tabs — 발전 계획 (G), 국책 사업 (K), 업적 (J), 성적표 · 순위 —
+# Everything the player works towards, in one window with five tabs — 발전 계획 (G), 국책 사업 (K), 공약 · 선거, 업적 (J), 성적표 · 순위 —
 # plus the "다음 할 일" card at the right edge and the banners that celebrate what has been achieved.
-# The rules live in CityGrowth, GrandProjects, CityAwards and CityAdvisor; this file only shows them.
+# The rules live in CityGrowth, GrandProjects, CityPolitics, CityAwards and CityAdvisor; this file only shows them.
 
 signal go_requested(go: Dictionary)          # see CityAdvisor: tool, window, place
 signal pick_site_requested(btype: String)    # choose the building site of a national project
 signal cheer(kind: String)                   # "award" | "grade" | "grand": sound and light for the occasion
 
-const TAB_NAMES := ["발전 계획", "국책 사업", "업적", "성적표 · 순위"]
-const TAB_ICONS := ["growth", "crane", "trophy", "chart"]
+const TAB_NAMES := ["발전 계획", "국책 사업", "업적", "성적표 · 순위", "공약 · 선거"]
+const TAB_ICONS := ["growth", "crane", "trophy", "chart", "vote"]
+const TAB_ORDER: Array[int] = [0, 1, 4, 2, 3]      # as they stand in the window
 const GOLD := Color(1.0, 0.82, 0.36)
 const CARD_W := 268.0
 
@@ -41,6 +42,8 @@ var _view_fit := Vector2(100, 40)      # radius of the site, height of the model
 var _aw_grid: GridContainer
 var _aw_head: Label
 var _aw_sig := ""
+# pledges and elections
+var politics := PoliticsPage.new()
 # report card and ranking
 var _radar: Radar
 var _grade_lbl: Label
@@ -72,6 +75,7 @@ var _ban_line: Label
 var _ban_queue: Array = []
 var _ban_go := {}
 var _ban_tw: Tween
+var _ban_wait := false
 
 func build(h: SkylinesHUD) -> void:
 	hud = h
@@ -89,8 +93,31 @@ func bind(s: CitySimulation) -> void:
 		var g := CityAwards.grade(float(rep["avg"]))
 		banner("chart", grade_color(g), g, "%s 도시 성적표" % rep["date"], "종합 %d점  ·  눌러서 자세히 보기" % int(round(float(rep["avg"]))), {"goals": 3})
 		cheer.emit("grade"))
-	sim.grand_finished.connect(func(b: Dictionary): _gp_sig = ""; banner("star", GOLD, "", "국책 사업 완공 · %s" % GrandProjects.name_of(b["type"]), str(GrandProjects.DATA[b["type"]]["gain"]), {"pos": b["pos"], "bid": b["id"]}); cheer.emit("grand"))
-	sim.world_changed.connect(func(): _plan_sig = ""; _gp_sig = ""; _aw_sig = ""; _rank_sig = ""; _next_scan = 0; _ban_queue.clear())
+	sim.grand_finished.connect(func(b: Dictionary):
+		_gp_sig = ""
+		var lv := GrandProjects.level(b)
+		var ext: Array = GrandProjects.EXT[b["type"]][lv - 1] if lv > 0 else []
+		banner("star", GOLD, "", "증축 완공 · %s" % ext[0] if lv > 0 else "국책 사업 완공 · %s" % GrandProjects.name_of(b["type"]), str(ext[1]) if lv > 0 else str(GrandProjects.DATA[b["type"]]["gain"]), {"pos": b["pos"], "bid": b["id"]})
+		cheer.emit("grand"))
+	sim.campaign_started.connect(func(kind: String):
+		politics.reset()
+		if window.visible and tab == 4:      # already looking at it
+			return
+		if kind == "vote":
+			banner("vote", GOLD, "", "시장 선거 D-%d" % CityPolitics.days_to_vote(sim), "예상 득표율 %.1f%%  ·  눌러서 다음 임기 공약 고르기" % CityPolitics.forecast(sim), {"goals": 4})
+		else:
+			banner("vote", GOLD, "", "시민들이 공약을 기다립니다", "이번 임기에 지킬 목표를 고르세요", {"goals": 4}))
+	sim.pledge_kept.connect(func(p: Dictionary):
+		politics.reset()
+		banner("vote", CityAdvisor.GREEN, "", "공약 이행 · %s" % CityPolitics.text(p), "발전 점수 +%d  ·  다음 선거에서 표를 얻습니다" % CityPolitics.LV_POINTS[int(p["lv"])], {"goals": 4})
+		cheer.emit("award"))
+	sim.vote_held.connect(func(rec: Dictionary):
+		politics.reset()
+		var win: bool = rec["win"]
+		banner("vote", GOLD if win else PoliticsPage.RIVAL, "", "시장 선거 %s · 득표율 %.1f%%" % ["당선" if win else "낙선", float(rec["share"])],
+			"%s 후보를 이겼습니다  ·  발전 점수 +%d" % [rec["rival"], CityPolitics.WIN_POINTS] if win else "%s 후보와 1년 동안 시정을 함께 맡습니다" % rec["rival"], {"goals": 4})
+		cheer.emit("vote" if win else "grade"))
+	sim.world_changed.connect(func(): _plan_sig = ""; _gp_sig = ""; _aw_sig = ""; _rank_sig = ""; politics.reset(); _next_scan = 0; _ban_queue.clear())
 
 static func grade_color(g: String) -> Color:
 	return {"S": Color(1.0, 0.82, 0.30), "A": Color(0.46, 0.90, 0.54), "B": Color(0.42, 0.76, 1.0), "C": Color(1.0, 0.68, 0.32)}.get(g, Color(1.0, 0.42, 0.40))
@@ -181,15 +208,16 @@ func _build_window() -> void:
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 6)
 	vb.add_child(head)
-	for i in range(TAB_NAMES.size()):
+	_tab_btns.resize(TAB_NAMES.size())
+	for i in TAB_ORDER:
 		var idx := i
-		var b := _btn("      " + TAB_NAMES[i], SkylinesHUD.BTN_BG, Vector2(140 if i == 3 else 122, 40), func(): show_tab(idx), 14)
+		var b := _btn("      " + TAB_NAMES[i], SkylinesHUD.BTN_BG, Vector2(140 if i == 3 else (128 if i == 4 else 122), 40), func(): show_tab(idx), 14)
 		var ic := _icon(TAB_ICONS[i], 20, Color(0.92, 0.96, 1.0))
 		ic.position = Vector2(12, 10)
 		ic.size = Vector2(20, 20)
 		b.add_child(ic)
 		head.add_child(b)
-		_tab_btns.append(b)
+		_tab_btns[i] = b
 	var gap := Control.new()
 	gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(gap)
@@ -199,7 +227,7 @@ func _build_window() -> void:
 	var x := hud._icon_btn("close", Vector2(40, 40), "닫기 (Esc)")
 	x.pressed.connect(func(): window.visible = false)
 	head.add_child(x)
-	_pages = [_page_plan(), _page_grand(), _page_awards(), _page_report()]
+	_pages = [_page_plan(), _page_grand(), _page_awards(), _page_report(), politics.build(self)]
 	for p in _pages:
 		p.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		vb.add_child(p)
@@ -237,6 +265,7 @@ func show_tab(t: int) -> void:
 		_pages[i].visible = i == tab
 		hud._style_btn(_tab_btns[i], SkylinesHUD.ACCENT if i == tab else SkylinesHUD.BTN_BG, 9)
 	_plan_sig = ""; _gp_sig = ""; _aw_sig = ""; _rank_sig = ""
+	politics.reset()
 	if sim != null:
 		refresh(sim)
 
@@ -250,6 +279,7 @@ func refresh(s: CitySimulation) -> void:
 			1: _fill_grand()
 			2: _fill_awards()
 			3: _fill_report()
+			4: politics.fill(s)
 	refresh_card()
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -262,16 +292,17 @@ func _page_plan() -> Control:
 	_cols.add_theme_constant_override("separation", 10)
 	_cols.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vb.add_child(_scroll(_cols))
-	_how_lbl = _lbl("점수 얻기: 도시 등급 상승 +2 · 업적 +1 · 성적표 S +3 / A +2 / B +1 · 민원 2건 해결 +1 · 국책 사업 완공 +3 · 전국 순위 상승", 12, SkylinesHUD.TEXT_DIM, true)
+	_how_lbl = _lbl("", 12, SkylinesHUD.TEXT_DIM, true)
 	vb.add_child(_how_lbl)
 	return vb
 
 func _fill_plan() -> void:
 	var d := CityGrowth.data(sim)
-	var sig := "%d|%s" % [int(d["pts"]), str(d["have"])]
+	var sig := "%d|%s|%d" % [int(d["pts"]), str(d["have"]), int(sim.state["population"]) / 500]
 	if sig == _plan_sig:
 		return
 	_plan_sig = sig
+	_how_lbl.text = "시행 중인 계획의 운영비 하루 ₩%s (시민이 늘면 함께 늘어납니다)  ·  점수 얻기: 도시 등급 상승 +2 · 업적 +1 · 성적표 S +3 / A +2 / B +1 · 공약 이행 +1~3 · 선거 당선 +2 · 민원 2건 해결 +1 · 국책 사업 완공 +3" % SkylinesHUD._fmt_num(CityGrowth.upkeep(sim))
 	for c in _cols.get_children():
 		_cols.remove_child(c)
 		c.queue_free()
@@ -324,7 +355,8 @@ func _plan_card(id: String, col: Color) -> Button:
 		b.add_theme_stylebox_override(st, nb)
 	for st in ["hover", "pressed"]:
 		b.add_theme_stylebox_override(st, hb)
-	b.tooltip_text = "%s\n%s\n%s" % [n[3], n[4], "시행 중" if owned else ("눌러서 채택" if ready else why)]
+	var run := SkylinesHUD._fmt_num(CityGrowth.run_cost(sim, id))
+	b.tooltip_text = "%s\n%s\n운영비 하루 ₩%s\n%s" % [n[3], n[4], run, "시행 중" if owned else ("눌러서 채택" if ready else why)]
 	var m := MarginContainer.new()
 	m.set_anchors_preset(Control.PRESET_FULL_RECT)
 	for e in ["left", "right"]:
@@ -360,7 +392,7 @@ func _plan_card(id: String, col: Color) -> Button:
 		if not ready:
 			hud.toast(why)
 			return
-		hud.ask_confirm("발전 계획 · %s" % n[3], "%s\n\n발전 점수 %d점을 씁니다. 한번 시행한 계획은 되돌릴 수 없습니다." % [n[4], int(n[2])], "채택", func():
+		hud.ask_confirm("발전 계획 · %s" % n[3], "%s\n\n발전 점수 %d점을 쓰고, 운영비가 하루 ₩%s씩 듭니다. 한번 시행한 계획은 되돌릴 수 없습니다." % [n[4], int(n[2]), run], "채택", func():
 			var err := CityGrowth.adopt(sim, id)
 			if err != "":
 				hud.toast(err)
@@ -397,18 +429,24 @@ func _page_grand() -> Control:
 	right.add_child(_gp_side)
 	return hb
 
+func pick_project(t: String) -> void:
+	_gp_sel = t
+	_gp_sig = ""
+
 func _gp_status(t: String) -> Array:      # [text, colour]
 	var b := GrandProjects.site(sim, t)
 	if not b.is_empty():
+		if b.has("gpx"):
+			return ["증축 공사 %d%%" % int(GrandProjects.ext_progress(b) * 100.0), CityAdvisor.AMBER]
 		if not b.has("gp"):
-			return ["완공", GOLD]
+			return ["완공" + (" · 증축 %d단계" % GrandProjects.level(b) if GrandProjects.level(b) > 0 else ""), GOLD]
 		if bool(b["gp"]["wait"]):
 			return ["예산 부족으로 중단", CityAdvisor.RED]
 		return ["%s %d%%" % [GrandProjects.STAGES[int(b["gp"]["s"])], int(GrandProjects.progress(b) * 100.0)], CityAdvisor.AMBER]
 	var why := GrandProjects.why_not(sim, t)
 	if why == "":
 		return ["착공할 수 있습니다", CityAdvisor.GREEN]
-	if not GrandProjects.current(sim).is_empty():
+	if not GrandProjects.busy(sim).is_empty():
 		return ["다른 사업이 공사 중입니다", SkylinesHUD.TEXT_DIM]
 	return [why, SkylinesHUD.TEXT_DIM]
 
@@ -418,6 +456,9 @@ func _fill_grand() -> void:
 		sig += "|" + str(_gp_status(t)[0]) + str(int(sim.state["treasury"]) >= int(CitySimulation.BUILDING_SPECS[t]["cost"]))
 	var need: Array = GrandProjects.DATA[_gp_sel]["need"]
 	sig += "|%d" % int(GrandProjects.metric(sim, need[0]) * 2.0)
+	var own := GrandProjects.site(sim, _gp_sel)
+	if not own.is_empty() and GrandProjects.level(own) < 2:
+		sig += "|" + GrandProjects.ext_why_not(sim, own)
 	if sig == _gp_sig:
 		return
 	_gp_sig = sig
@@ -472,7 +513,8 @@ func _fill_gp_side() -> void:
 	_show_model(t, b)
 	_gp_side.add_child(_lbl(GrandProjects.name_of(t), 19, GOLD))
 	_gp_side.add_child(_lbl(d["line"], 13, Color(0.88, 0.93, 0.98), true))
-	_gp_side.add_child(_lbl("효과   " + str(d["gain"]), 13, CityAdvisor.GREEN, true))
+	var lv := GrandProjects.level(b) if not b.is_empty() else 0
+	_gp_side.add_child(_lbl("효과   " + str(d["gain"]) + ("  (증축으로 +%d%%)" % int(GrandProjects.EXT_FX * 100.0 * float(lv)) if lv > 0 else ""), 13, CityAdvisor.GREEN, true))
 	if b.is_empty():
 		_gp_side.add_child(_lbl("비용   착공 ₩%s, 이후 두 번에 걸쳐 ₩%s씩 · 공사 약 %d일 · 완공 후 유지비 ₩%s/일" % [SkylinesHUD._fmt_num(int(sp["cost"])), SkylinesHUD._fmt_num(int(d["stage"])),
 			int(ceil(float(d["days"]) * 3.0)), SkylinesHUD._fmt_num(int(sp["upkeep"]))], 13, Color(0.86, 0.90, 0.96), true))
@@ -515,13 +557,60 @@ func _fill_gp_side() -> void:
 			GrandProjects.set_rush(sim, b, not rush)
 			_gp_sig = ""
 			_fill_grand()))
+	else:
+		for i in range(2):
+			_gp_side.add_child(_ext_row(b, i))
 	acts.add_child(_btn("현장 보기", SkylinesHUD.ACCENT, Vector2(130, 42), func(): window.visible = false; go_requested.emit({"pos": b["pos"], "bid": b["id"]})))
 	_gp_side.add_child(acts)
+
+# One of the two extensions of a finished project: done, going up, or for sale
+func _ext_row(b: Dictionary, i: int) -> Control:
+	var t: String = b["type"]
+	var e: Array = GrandProjects.EXT[t][i]
+	var lv := GrandProjects.level(b)
+	var now := i == lv
+	var up := now and b.has("gpx")
+	var col := GOLD if i < lv else (CityAdvisor.AMBER if up else (SkylinesHUD.ACCENT if now else Color(0.55, 0.63, 0.73)))
+	var box := PanelContainer.new()
+	box.add_theme_stylebox_override("panel", _box(Color(0.20, 0.16, 0.06, 0.95) if i < lv else Color(0.10, 0.145, 0.21), Color(col.r, col.g, col.b, 0.6 if i <= lv else 0.25), 1, 10, 8))
+	var hb := HBoxContainer.new()
+	hb.add_theme_constant_override("separation", 12)
+	box.add_child(hb)
+	hb.add_child(_icon("check" if i < lv else ("crane" if now else "lock"), 24, col))
+	var vb := VBoxContainer.new()
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vb.add_theme_constant_override("separation", 2)
+	hb.add_child(vb)
+	vb.add_child(_lbl("증축 %d단계 · %s" % [i + 1, e[0]], 14, Color.WHITE if i <= lv else Color(1, 1, 1, 0.6)))
+	vb.add_child(_lbl(e[1], 12, Color(0.80, 0.88, 0.96, 1.0 if i <= lv else 0.55), true))
+	if up:
+		_gp_state = _lbl("공사 %d%% · 약 %d일 남음" % [int(GrandProjects.ext_progress(b) * 100.0), int(ceil(GrandProjects.ext_days_left(b)))], 12, CityAdvisor.AMBER)
+		vb.add_child(_gp_state)
+		_gp_bar = _bar(CityAdvisor.AMBER, 10)
+		_gp_bar.max_value = 1.0
+		_gp_bar.value = GrandProjects.ext_progress(b)
+		vb.add_child(_gp_bar)
+	elif now:
+		var why := GrandProjects.ext_why_not(sim, b)
+		vb.add_child(_lbl("₩%s · 발전 점수 %d점 · 공사 약 %d일%s" % [SkylinesHUD._fmt_num(GrandProjects.ext_cost(t, i)), GrandProjects.EXT_POINTS[i], int(ceil(GrandProjects.ext_len(t, i) / CitySimulation.DAY_SECONDS)),
+			"  —  " + why if why != "" else ""], 12, CityAdvisor.AMBER if why != "" else CityAdvisor.GREEN, true))
+		var go := _btn("증축 시작", Color(0.08, 0.48, 0.32), Vector2(112, 44), func():
+			var err := GrandProjects.extend(sim, b)
+			if err != "":
+				hud.toast(err)
+			else:
+				cheer.emit("grade")
+			_gp_sig = ""
+			hud.refresh_telemetry(sim), 14)
+		go.disabled = why != ""
+		go.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		hb.add_child(go)
+	return box
 
 # A turning model of the project, as far as it has been built
 func _show_model(t: String, b: Dictionary) -> void:
 	var p := 1.0 if b.is_empty() else GrandProjects.progress(b)
-	var key := "%s|%d" % [t, int(p * 24.0)]
+	var key := "%s|%d|%d" % [t, int(p * 24.0), 0 if b.is_empty() else GrandProjects.level(b)]
 	if key == _view_key and _view != null:
 		return
 	_view_key = key
@@ -575,6 +664,8 @@ func _show_model(t: String, b: Dictionary) -> void:
 	var rec := {"id": 1, "type": t, "w": float(sp["w"]), "d": float(sp["d"])}
 	if p < 1.0:
 		rec["gp"] = b["gp"]
+	elif not b.is_empty():
+		rec["gpl"] = GrandProjects.level(b)
 	var holder := Node3D.new()
 	GrandModels.build(bb, holder, rec, hud.compact)
 	bb.batch(holder)
@@ -889,6 +980,8 @@ func _card_allowed() -> bool:
 	return sim != null and not hud._has_blocking_panel_open() and not hud._tut_panel.visible and not hud._ms_panel.visible and (not hud._touch_ui or hud._cur_tool in ["", "inspect"])
 
 func refresh_card() -> void:
+	if _ban.visible and _reading():
+		_hide_banner()
 	var ok := _card_allowed()
 	card.visible = ok and _card_open
 	pill.visible = ok and not _card_open
@@ -921,9 +1014,12 @@ func refresh_card() -> void:
 	else:
 		_ms_lbl.text = "최고 등급 도시"
 		_ms_bar.value = 1.0
-	var g := GrandProjects.current(sim)
+	var g := GrandProjects.busy(sim)
 	_gp_row.visible = not g.is_empty()
-	if _gp_row.visible:
+	if _gp_row.visible and g.has("gpx"):
+		_gp_row.text = " %s · 증축 %d%%" % [GrandProjects.name_of(g["type"]), int(GrandProjects.ext_progress(g) * 100.0)]
+		_gp_mini.value = GrandProjects.ext_progress(g)
+	elif _gp_row.visible:
 		_gp_row.text = " %s %s" % [GrandProjects.name_of(g["type"]), "공사 중단" if bool(g["gp"]["wait"]) else "· %s %d%%" % [GrandProjects.STAGES[int(g["gp"]["s"])], int(GrandProjects.progress(g) * 100.0)]]
 		_gp_mini.value = GrandProjects.progress(g)
 	var sig := ""
@@ -1016,9 +1112,22 @@ func banner(icon: String, col: Color, big: String, title: String, line: String, 
 	if not _ban.visible:
 		_next_banner()
 
+# A window in the middle of the screen is being read: a banner would lie on top of it
+func _reading() -> bool:
+	return hud._has_blocking_panel_open() and not hud._insp.visible
+
 func _next_banner() -> void:
 	if _ban_queue.is_empty() or hud._root == null or not hud._root.is_inside_tree():
 		_ban.visible = false
+		return
+	if _reading():      # ... so it comes when the window is closed
+		_ban.visible = false
+		if not _ban_wait:
+			_ban_wait = true
+			hud.get_tree().create_timer(0.4).timeout.connect(func():
+				_ban_wait = false
+				if not _ban.visible:
+					_next_banner())
 		return
 	var e: Array = _ban_queue.pop_front()
 	var col: Color = e[1]

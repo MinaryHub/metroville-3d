@@ -23,6 +23,9 @@ signal grand_finished(b: Dictionary)          # a national project was completed
 signal rocket_launched(b: Dictionary)
 signal award_won(id: String, fresh: bool)     # fresh: never earned in any city before
 signal report_ready(rep: Dictionary)          # the seasonal report card
+signal campaign_started(kind: String)         # "first" | "vote": the mayor is to choose pledges
+signal pledge_kept(p: Dictionary)
+signal vote_held(rec: Dictionary)
 
 const DAY_SECONDS: float = 40.0
 const TICK: float = 1.0
@@ -102,13 +105,13 @@ const BUILDING_SPECS := {
 	"botanical": {"name": "수목원 · 생태공원", "cost": 18000, "upkeep": 260, "w": 42.0, "d": 36.0, "base_h": 14.0, "step_h": 0.0, "res": 0, "jobs": 18, "pow": -3.0, "wat": -4.0, "svc": "park", "radius": 460.0, "tourism": 14, "ms": 3},
 	"landmark":  {"name": "스카이타워 (랜드마크)", "cost": 60000, "upkeep": 800, "w": 26.0, "d": 26.0, "base_h": 112.0, "step_h": 0.0, "res": 0, "jobs": 140, "pow": -18.0, "wat": -10.0, "svc": "park", "radius": 420.0, "ms": 5},
 	# National projects (국책 사업, GrandProjects): one of each, built in three paid stages
-	"gp_wheel":  {"name": "강변 대관람차", "cost": 40000, "upkeep": 700, "w": 84.0, "d": 40.0, "base_h": 100.0, "step_h": 0.0, "res": 0, "jobs": 60, "pow": -16.0, "wat": -4.0, "svc": "park", "radius": 900.0, "ms": 4, "tourism": 30, "grand": true},
-	"gp_dome":   {"name": "유리 온실 식물원", "cost": 50000, "upkeep": 800, "w": 104.0, "d": 80.0, "base_h": 34.0, "step_h": 0.0, "res": 0, "jobs": 90, "pow": -14.0, "wat": -16.0, "svc": "park", "radius": 1000.0, "ms": 4, "tourism": 26, "grand": true},
-	"gp_palace": {"name": "왕궁 복원", "cost": 65000, "upkeep": 900, "w": 150.0, "d": 190.0, "base_h": 29.0, "step_h": 0.0, "res": 0, "jobs": 110, "pow": -8.0, "wat": -6.0, "svc": "park", "radius": 1200.0, "ms": 5, "tourism": 60, "grand": true},
-	"gp_arena":  {"name": "돔 아레나", "cost": 85000, "upkeep": 1300, "w": 112.0, "d": 112.0, "base_h": 40.0, "step_h": 0.0, "res": 0, "jobs": 260, "pow": -34.0, "wat": -14.0, "svc": "park", "radius": 1100.0, "ms": 5, "tourism": 56, "boost": {"c": 0.08}, "grand": true},
-	"gp_tower":  {"name": "하늘기둥 타워", "cost": 130000, "upkeep": 2200, "w": 72.0, "d": 72.0, "base_h": 420.0, "step_h": 0.0, "res": 0, "jobs": 1400, "pow": -60.0, "wat": -26.0, "svc": "park", "radius": 1400.0, "ms": 6, "tourism": 70, "boost": {"o": 0.10}, "grand": true},
-	"gp_fusion": {"name": "핵융합 발전소", "cost": 150000, "upkeep": 2600, "w": 130.0, "d": 96.0, "base_h": 52.0, "step_h": 0.0, "res": 0, "jobs": 420, "pow": 4000.0, "wat": -20.0, "ms": 6, "tourism": 14, "grand": true},
-	"gp_space":  {"name": "우주센터", "cost": 180000, "upkeep": 2400, "w": 150.0, "d": 110.0, "base_h": 78.0, "step_h": 0.0, "res": 0, "jobs": 520, "pow": -50.0, "wat": -20.0, "nimby": 260.0, "ms": 7, "tourism": 80, "boost": {"o": 0.08, "i": 0.08}, "grand": true}
+	"gp_wheel":  {"name": "강변 대관람차", "cost": 40000, "upkeep": 900, "w": 84.0, "d": 40.0, "base_h": 100.0, "step_h": 0.0, "res": 0, "jobs": 60, "pow": -16.0, "wat": -4.0, "svc": "park", "radius": 900.0, "ms": 4, "tourism": 30, "grand": true},
+	"gp_dome":   {"name": "유리 온실 식물원", "cost": 50000, "upkeep": 1000, "w": 104.0, "d": 80.0, "base_h": 34.0, "step_h": 0.0, "res": 0, "jobs": 90, "pow": -14.0, "wat": -16.0, "svc": "park", "radius": 1000.0, "ms": 4, "tourism": 26, "grand": true},
+	"gp_palace": {"name": "왕궁 복원", "cost": 65000, "upkeep": 1300, "w": 150.0, "d": 190.0, "base_h": 29.0, "step_h": 0.0, "res": 0, "jobs": 110, "pow": -8.0, "wat": -6.0, "svc": "park", "radius": 1200.0, "ms": 5, "tourism": 60, "grand": true},
+	"gp_arena":  {"name": "돔 아레나", "cost": 85000, "upkeep": 1800, "w": 112.0, "d": 112.0, "base_h": 40.0, "step_h": 0.0, "res": 0, "jobs": 260, "pow": -34.0, "wat": -14.0, "svc": "park", "radius": 1100.0, "ms": 5, "tourism": 56, "boost": {"c": 0.08}, "grand": true},
+	"gp_tower":  {"name": "하늘기둥 타워", "cost": 130000, "upkeep": 2900, "w": 72.0, "d": 72.0, "base_h": 420.0, "step_h": 0.0, "res": 0, "jobs": 1400, "pow": -60.0, "wat": -26.0, "svc": "park", "radius": 1400.0, "ms": 6, "tourism": 70, "boost": {"o": 0.10}, "grand": true},
+	"gp_fusion": {"name": "핵융합 발전소", "cost": 150000, "upkeep": 3300, "w": 130.0, "d": 96.0, "base_h": 52.0, "step_h": 0.0, "res": 0, "jobs": 420, "pow": 4000.0, "wat": -20.0, "ms": 6, "tourism": 14, "grand": true},
+	"gp_space":  {"name": "우주센터", "cost": 180000, "upkeep": 3300, "w": 150.0, "d": 110.0, "base_h": 78.0, "step_h": 0.0, "res": 0, "jobs": 520, "pow": -50.0, "wat": -20.0, "nimby": 260.0, "ms": 7, "tourism": 80, "boost": {"o": 0.08, "i": 0.08}, "grand": true}
 }
 
 const ZONED_TYPES := ["res_low", "res_mid", "res_high", "mixed", "com_low", "com_high", "office", "ind", "apt_complex"]
@@ -352,6 +355,7 @@ func _reset_state() -> void:
 		"svc_scale": 1.0, "outside_jobs": 0, "lot_scale": 1, "util_scale": 1.0, "garbage_export": 0.0, "import_cap": IMPORT_CAP, "res_density": 1.0, "job_density": 1.0,
 		"upkeep_lines": 0, "util_nogrid": 0, "util_lowpress": 0, "power_grids": 0, "sewage_unserved": 0.0,
 		"loans": [], "upkeep_loans": 0, "credit": 2, "missed": 0, "loans_taken": 0, "income_tourism": 0,
+		"tour_draw": 0, "tour_room": 0, "upkeep_growth": 0, "poll_n": 0, "poll_homes": 0.0,
 		"scenario": "", "sc_start": 0, "sc_bad": 0, "sc_done": {}, "sc_result": "", "sc_flooded": 0, "sc_pm_sum": 0.0, "sc_pm_n": 0,
 		"transit_riders": 0,
 		"income_transit": 0,
@@ -389,6 +393,7 @@ func _reset_state() -> void:
 	CityGrowth.init_state(state)
 	CityAwards.init_state(state)
 	GameModes.init_state(state)
+	CityPolitics.init_state(state)
 	perks = {}
 
 func _h(x: float, z: float) -> Vector3:
@@ -2078,7 +2083,7 @@ func _recompute_maps() -> void:
 # ---------------------------------------------------------------------------
 const _B_KEYS := ["id", "type", "yaw", "level", "historical", "style", "w", "d", "h", "hmul", "area_mul", "cap_res", "cap_jobs",
 	"residents", "jobs", "fill", "zoned", "status", "build_t", "problem_t", "abandon_t", "burn_t", "lvl_progress",
-	"land_value", "happy", "has_power", "has_water", "has_goods", "name", "far_mult", "born", "fill_amt", "hagwon", "price", "school_q", "h_real", "decor", "gp"]
+	"land_value", "happy", "has_power", "has_water", "has_goods", "name", "far_mult", "born", "fill_amt", "hagwon", "price", "school_q", "h_real", "decor", "gp", "gpl", "gpx", "filt"]
 
 static func _enc(v):
 	if v is Vector3:
@@ -3601,6 +3606,7 @@ func step_frame(delta: float, speed_mult: float) -> void:
 		CityCouncil.on_day(self, true)
 		GrandProjects.on_day(self)
 		CityAwards.on_day(self)
+		CityPolitics.on_day(self)
 		GameModes.tick(self)
 	sig_clock += dt
 	_update_vehicles(dt)
@@ -3925,7 +3931,7 @@ func _tick(tick_dt: float) -> void:
 
 	var acc := {"pop": 0, "jobs": 0, "com_jobs": 0, "ind_jobs": 0, "off_jobs": 0, "ind_goods": 0.0, "com_demand": 0.0,
 		"r_base": 0.0, "c_base": 0.0, "i_base": 0.0, "o_base": 0.0, "happy_sum": 0.0, "happy_n": 0, "lv_sum": 0.0, "lv_n": 0, "transit_pop": 0.0,
-		"u_fire": 0, "u_health": 0, "u_police": 0}
+		"u_fire": 0, "u_health": 0, "u_police": 0, "n_home": 0, "n_poll": 0}
 	var svc_upkeep_f := 0.0
 	var aging_f := 0.0
 	var mod_happy := CityCouncil.mod(self, "happy") + perk("happy") - (0.03 if int(state["fiscal_stage"]) > 0 else 0.0)
@@ -3965,6 +3971,8 @@ func _tick(tick_dt: float) -> void:
 		var up_f: float = type_upkeep[btype]
 		if b.has("gp"):
 			up_f = 0.0   # a national project costs its stages while it is being built
+		elif b.has("gpl"):
+			up_f *= GrandProjects.upkeep_mul(b)
 		svc_upkeep_f += up_f
 		if up_f > 0.0 and not b["zoned"] and not b.get("decor", false):
 			aging_f += up_f * CityCouncil.aging_factor(b, day_now)
@@ -3974,6 +3982,8 @@ func _tick(tick_dt: float) -> void:
 				n_tall += 1
 				if bh >= 80.0:
 					n_tower += 1
+			if b.has("gpx"):
+				GrandProjects.ext_tick(self, b, tick_dt)
 			if btype == "cargo_terminal":
 				terminals += 1
 			elif btype == "seaport":
@@ -4101,7 +4111,7 @@ func _tick(tick_dt: float) -> void:
 		if is_com_type(b["type"]):
 			b["has_goods"] = state["goods_ratio"] > 0.55 or hsh < state["goods_ratio"]
 			if not b["has_goods"]: probs.append("goods")
-		if is_res and poll > 0.62: probs.append("pollution")
+		if is_res and poll > CleanAir.LIMIT: probs.append("pollution")
 		var uncollected: bool = int(state["population"]) >= 1500 and not grace and float(b.get("gd", 0.0)) > util.garbage_reach()
 		if (g_ratio < 0.999 and fposmod(hsh * 3.71, 1.0) > g_ratio) or uncollected:
 			probs.append("garbage")
@@ -4273,6 +4283,8 @@ func _tick(tick_dt: float) -> void:
 	state["unc_fire"] = float(acc["u_fire"]) / all_f
 	state["unc_health"] = float(acc["u_health"]) / maxf(1.0, float(pop))
 	state["unc_police"] = float(acc["u_police"]) / all_f
+	state["poll_n"] = int(acc["n_poll"])
+	state["poll_homes"] = float(acc["n_poll"]) / maxf(1.0, float(acc["n_home"]))
 	state["upkeep_aging"] = int(round(aging_f * svc_k))
 	state["upkeep_admin"] = int(round(float(CityCouncil.admin_cost(pop)) * maxf(0.2, 1.0 + perk("admin") + cost_k)))
 	state["peak_pop"] = maxi(int(state["peak_pop"]), pop)   # a town that empties out keeps its obligations
@@ -4406,7 +4418,7 @@ func _tick(tick_dt: float) -> void:
 	state["income_com"] = inc_c
 	state["income_ind"] = inc_i
 	state["income_off"] = inc_o
-	state["income_tourism"] = _tourism_income()
+	state["income_tourism"] = _tourism_income(com_jobs)
 	state["daily_income"] = inc_r + inc_c + inc_i + inc_o + int(state["income_transit"]) + int(state["income_tourism"]) + int(state["income_trade"]) + toll_rev + int(state["income_extra"])
 	state["upkeep_roads"] = road_upkeep
 	state["upkeep_services"] = svc_upkeep
@@ -4416,6 +4428,7 @@ func _tick(tick_dt: float) -> void:
 		pol_up += policy_cost(k)
 	pol_up += _district_policy_upkeep()
 	state["upkeep_policy"] = pol_up
+	state["upkeep_growth"] = CityGrowth.upkeep(self)
 	state["upkeep_lines"] = util.daily_upkeep()
 	road_upkeep += int(state["upkeep_lines"])
 	var loan_up := 0
@@ -4424,7 +4437,7 @@ func _tick(tick_dt: float) -> void:
 	loan_up = int(round(float(loan_up) * maxf(0.2, 1.0 + perk("loan"))))
 	state["upkeep_loans"] = loan_up
 	state["daily_upkeep"] = road_upkeep + svc_upkeep + import_cost + int(state["upkeep_transit"]) + pol_up + loan_up \
-		+ int(state["upkeep_admin"]) + int(state["upkeep_contract"]) + int(state["upkeep_aging"]) + int(state["upkeep_extra"])
+		+ int(state["upkeep_admin"]) + int(state["upkeep_contract"]) + int(state["upkeep_aging"]) + int(state["upkeep_extra"]) + int(state["upkeep_growth"])
 	state["daily_net"] = state["daily_income"] - state["daily_upkeep"]
 	# Composite City Resilience Score (0..100): infrastructure headroom + climate/UHI + traffic + fiscal balance
 	var pow_m := clampf(p_prod / maxf(1.0, p_use) - 0.85, 0.0, 0.45) / 0.45 if p_use > 0.01 else 1.0
@@ -4512,6 +4525,8 @@ func _tick(tick_dt: float) -> void:
 	di += boost_i
 	dr += CityCouncil.mod(self, "dem_r") + perk("dem_r")
 	dc += CityCouncil.mod(self, "dem_c") + perk("dem_c")
+	# more visitors than the shops can look after: more shops are wanted
+	dc += 0.10 * clampf(float(state["tour_draw"]) / maxf(1.0, float(state["tour_room"])) - 0.7, 0.0, 1.0)
 	di += CityCouncil.mod(self, "dem_i") + perk("dem_i")
 	do_ += perk("dem_o")
 	if not is_zone_unlocked(ZoneGrid.Zone.OFFICE):
@@ -4581,9 +4596,10 @@ func _jobs_mult(b: Dictionary) -> float:
 
 func _poll_mult(b: Dictionary) -> float:
 	var did: int = districts.at(b["pos"]) if not districts.cells.is_empty() else 0
+	var m := CleanAir.FILTER if bool(b.get("filt", false)) else 1.0
 	if did == 0:
-		return 1.0
-	var m: float = float(Districts.SPECS.get(districts.spec_of(did), {}).get("poll", 1.0))
+		return m
+	m *= float(Districts.SPECS.get(districts.spec_of(did), {}).get("poll", 1.0))
 	if districts.policy_on(did, "green_ind"):
 		m *= 0.5
 	if districts.policy_on(did, "walk"):
@@ -4636,22 +4652,29 @@ func _district_policy_upkeep() -> int:
 				total += maxi(20, int(float(c) * people / 1000.0))
 	return total
 
-# 역사문화지구 attracts visitors: daily income per active building in the district
-func _tourism_income() -> int:
-	var t := 0
+# 관광: attractions draw visitors, and the shops are what earns on them. A city with few shops cannot look after them all
+# (tour_draw: what the visitors would spend, tour_room: what the shops can sell them), so the income levels off with the
+# size of the city instead of growing with every new sight.
+const TOUR_ROOM := 1500.0            # ₩ per day without any shops (street stalls, tickets)
+const TOUR_PER_JOB := 2.2            # ₩ per day and commercial job
+
+func _tourism_income(com_jobs: int) -> int:
+	var t := 0.0
 	for d in districts.list:
 		if (d["policies"] as Dictionary).has("heritage"):
 			var st: Dictionary = district_stats.get(int(d["id"]), {})
-			t += int(st.get("buildings", 0)) * 18
+			t += float(st.get("buildings", 0)) * 18.0
 	# traditional markets, landmarks, and airports draw visitors (more in a bigger city)
+	var by_size := sqrt(maxf(1.0, float(state["population"])))
 	for b in facilities():
-		var tsp: Dictionary = BUILDING_SPECS[b["type"]]
-		if tsp.has("tourism") and b["status"] == "active":
-			t += int(float(tsp["tourism"]) * sqrt(maxf(1.0, float(state["population"]))))
-	var ev: Dictionary = state.get("active_event", {})
-	if not ev.is_empty():
-		t = int(round(float(t) * float(ev.get("tourism_mul", 1.0))))
-	return int(round(float(t) * maxf(0.2, 1.0 + perk("tourism"))))
+		var w := GrandProjects.tourism_of(b)
+		if w > 0.0 and b["status"] == "active":
+			t += w * by_size
+	t *= float((state.get("active_event", {}) as Dictionary).get("tourism_mul", 1.0))
+	var room := TOUR_ROOM + TOUR_PER_JOB * float(com_jobs)
+	state["tour_draw"] = int(t)
+	state["tour_room"] = int(room)
+	return int(round(room * (1.0 - exp(-t / room)) * maxf(0.2, 1.0 + perk("tourism"))))
 
 func _update_district_stats() -> void:
 	var out: Dictionary = {}
@@ -4743,6 +4766,10 @@ func _acc_building(b: Dictionary, acc: Dictionary) -> void:
 		if uc & 1: acc["u_fire"] += b["residents"] + b["jobs"]
 		if uc & 2: acc["u_health"] += b["residents"]
 		if uc & 4: acc["u_police"] += b["residents"] + b["jobs"]
+	if is_res_type(b["type"]):
+		acc["n_home"] += 1
+		if (b["problems"] as Array).has("pollution"):
+			acc["n_poll"] += 1
 	match cat_of(b["type"]):
 		"res":
 			acc["r_base"] += b["residents"] * lvf

@@ -23,7 +23,7 @@ void fragment() {
 	float kind = v_col.a;
 	if (kind > 0.1) {
 		if (n.y > 0.6) {
-			albedo = mix(mix(vec3(0.36, 0.36, 0.35), v_col.rgb, 0.22), vec3(0.20, 0.33, 0.24), step(0.4, kind) * step(kind, 0.75));
+			albedo = mix(vec3(0.53, 0.525, 0.51), vec3(0.25, 0.44, 0.32), step(0.4, kind) * step(kind, 0.75));
 		} else {
 			float curtain = step(0.75, kind);
 			float area = mix(0.348, 0.75, curtain);
@@ -42,7 +42,8 @@ void fragment() {
 		}
 	}
 	if (kind < 0.1 && n.y > 0.6) {
-		albedo = min(albedo * 2.4, vec3(0.8));   // lawns and yards: matches the standard material they have up close
+		float grass = step(albedo.b, albedo.r) * clamp((albedo.g - albedo.r * 1.5) * 20.0, 0.0, 1.0);
+		albedo = min(albedo * (2.4 - 1.08 * grass), vec3(0.8));   // lawns and yards: matches the standard material they have up close
 	}
 	albedo *= 1.0 - 0.2 * city_wet;
 	ALBEDO = albedo;

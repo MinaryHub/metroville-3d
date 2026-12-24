@@ -50,6 +50,7 @@ var mat_hedge: StandardMaterial3D
 var mat_pool: StandardMaterial3D
 var mat_water_blue: StandardMaterial3D
 var mat_red_accent: StandardMaterial3D
+var mat_filter_green: StandardMaterial3D
 var mat_blue_accent: StandardMaterial3D
 var mat_white_mark: StandardMaterial3D
 var mat_wood_bench: StandardMaterial3D
@@ -142,6 +143,9 @@ func build_building(b: Dictionary) -> Node3D:
 		GrandModels.build(self, root, b, mobile_simple)
 		batch(root, 0.0, Color(1.0, 1.0, 1.0, 1.0 - float((int(b["id"]) * 37) % 64) / 255.0))
 		return root
+	if mobile_simple:
+		BlockModels.wall = BlockModels.colour_of(real_facade(b))
+		BlockModels.green = false
 	if mobile_simple and b["status"] == "active" and MOBILE_SIMPLE_TYPES.has(btype):
 		if btype == "apt_complex":
 			_build_simple_complex(root, b)
@@ -152,7 +156,7 @@ func build_building(b: Dictionary) -> Node3D:
 			spawn_box(root, Vector3(w * 0.24, 3.0, d * 0.20), Vector3(3.6, 4.2, 3.6), 0.0, mat_oak)
 			spawn_box(root, Vector3(-w * 0.24, 2.8, -d * 0.20), Vector3(3.2, 3.8, 3.2), 0.0, mat_oak)
 		else:
-			_build_simple(root, b, w, d, h, rng)
+			BlockModels.build(self, root, b, w, d, h, rng)
 	elif simple and b["zoned"] and SIMPLE_TYPES.has(btype) and b["status"] != "building":
 		_build_simple(root, b, w, d, h, rng)
 	elif btype == "apt_complex":
@@ -191,7 +195,7 @@ func build_building(b: Dictionary) -> Node3D:
 					"logistics": _build_logistics_hub(root, w, d, h, rng)
 					"hightech": _build_tech_campus(root, w, d, h, rng)
 					_:
-						_build_factory_detail(root, w * 0.92, d * 0.86, h, style)
+						_build_factory_detail(root, w * 0.92, d * 0.86, h, style, bool(b.get("filt", false)))
 						_build_ind_yard(root, w, d, rng)
 			"tower", "tower_res": _build_tower(root, b, w, d, h, rng)
 			"transfer_station":
@@ -238,23 +242,20 @@ func build_building(b: Dictionary) -> Node3D:
 		_add_flames(root, Vector3(w * 0.25, h * 0.6, d * 0.3), w * 0.6)
 	# Facade surfaces carry a constant vertex colour with the per-building tint & flags (baked while merging)
 	var tints: Array = HOUSE_TINTS if btype == "res_low" or btype == "com_low" or btype == "res_mid" else TOWER_TINTS
-	var tint: Color = tints[rng.randi_range(0, tints.size() - 1)]
+	var tint: Color = tints[absi(hash(int(b["id"]) * 31 + style)) % tints.size() if PlainPaint.on else rng.randi_range(0, tints.size() - 1)]   # (phones: the same on block and model)
 	var abandoned: bool = b["status"] == "abandoned" or b["status"] == "burning" or b["status"] == "flooded"
 	if abandoned:
 		tint = tint * Color(0.78, 0.74, 0.70)
-	if mobile_simple and MOBILE_SIMPLE_TYPES.has(btype):
-		# two shared materials keep draw calls low on phones, so the variety comes from the vertex colour
-		var pal: Array = MOBILE_GLASS_TINTS if pick_facade_mat(b) == mat_glass_blue else MOBILE_WALL_TINTS
-		tint *= pal[absi(style * 5 + int(b["id"]) * 3) % pal.size()]
+	if mobile_simple:
+		# two shared materials keep draw calls low on phones, so the colour of the wall comes with the vertices
+		var base := BlockModels.colour_of(pick_facade_mat(b))
+		var real := BlockModels.wall
+		tint *= Color(real.r / base.r, real.g / base.g, real.b / base.b)
 	var shop: bool = btype == "com_low" or btype == "com_high" or btype == "mixed"
-	var code := (128 if shop else 0) + (64 if abandoned else 0) + (int(b["id"]) * 37) % 64
+	var code := (128 if shop else 0) + (64 if abandoned else 0) + (BlockModels.code(int(b["id"])) if mobile_simple else (int(b["id"]) * 37) % 64)
 	var attr := Color(clampf(tint.r, 0.0, 1.0), clampf(tint.g, 0.0, 1.0), clampf(tint.b, 0.0, 1.0), 1.0 - float(code) / 255.0)
 	batch(root, 0.0, attr)
 	return root
-
-const MOBILE_WALL_TINTS := [Color(1.0, 1.0, 1.0), Color(0.80, 0.54, 0.40), Color(0.96, 0.90, 0.78), Color(0.72, 0.74, 0.77),
-	Color(0.68, 0.36, 0.30), Color(0.92, 0.82, 0.68), Color(0.82, 0.86, 0.90), Color(0.60, 0.52, 0.46)]
-const MOBILE_GLASS_TINTS := [Color(1.0, 1.0, 1.0), Color(0.46, 0.50, 0.56), Color(0.98, 0.90, 0.78), Color(0.72, 0.88, 0.88)]
 
 # Roof of the simple block models: the facade shader paints roof and parapet, a stair-head breaks up the outline
 func _simple_roof(root: Node3D, bw: float, bd: float, y: float, fmat: Material) -> void:
@@ -284,7 +285,7 @@ func _build_simple(root: Node3D, b: Dictionary, w: float, d: float, h: float, rn
 	else:
 		spawn_box(root, Vector3(0, h * 0.5, 0), Vector3(bw, h, bd), 0.0, fmat)
 		_simple_roof(root, bw, bd, h, fmat)
-	if not mobile_simple and us_style() and h < 60.0 and rng.randf() < 0.3:
+	if us_style() and h < 60.0 and rng.randf() < 0.3:
 		_water_tower(root, Vector3(bw * 0.2, h + 0.8, -bd * 0.2))
 
 # Ultra-lean tower & apartment complex meshes for mobile large-city mode (merged into 256 m chunks, zero Label3Ds)
@@ -400,9 +401,13 @@ func _build_brownstone(root: Node3D, w: float, d: float, h: float, style: int, r
 			_water_tower(root, Vector3(x, uh, bz - bd * 0.2))
 
 func pick_facade_mat(b: Dictionary) -> Material:
-	if mobile_simple:
-		var bt: String = b["type"]
-		return mat_glass_blue if (bt == "office" or bt == "landmark" or bt == "tower" or bt == "com_high") else mat_apt_white
+	var real := real_facade(b)
+	if not mobile_simple:
+		return real
+	# phones: two materials for all walls, glass and masonry; the colour comes with the vertices (BlockModels)
+	return mat_glass_blue if real in [mat_glass_blue, mat_glass_gold, mat_glass_emerald, mat_glass_dark] or b.get("dspec", "") == "hightech" else mat_apt_white
+
+func real_facade(b: Dictionary) -> Material:
 	var st: int = b["style"]
 	match b["type"]:
 		"office", "landmark", "tower":
@@ -2156,6 +2161,7 @@ func _init_materials() -> void:
 	mat_pool = std_mat(Color(0.18, 0.62, 0.78), 0.05, 0.1)
 	mat_water_blue = std_mat(Color(0.14, 0.56, 0.78), 0.12, 0.22)
 	mat_red_accent = std_mat(Color(0.78, 0.16, 0.15), 0.45, 0.05)
+	mat_filter_green = std_mat(Color(0.10, 0.52, 0.30), 0.55, 0.05)
 	mat_blue_accent = std_mat(Color(0.12, 0.40, 0.74), 0.38, 0.1)
 	mat_white_mark = std_mat(Color(0.94, 0.95, 0.96), 0.65, 0.0)
 	mat_tunnel_dark = std_mat(Color(0.03, 0.03, 0.035), 1.0, 0.0)
@@ -2513,7 +2519,7 @@ func _build_skyscraper_detail(root: Node3D, w: float, d: float, h: float, fmat: 
 				var ant := add_mesh_node(root, "Ant", make_cyl(0.06, 0.16, 11.0), mat_aluminum)
 				ant.position = Vector3(sx, h + 6.5, -d * 0.18)
 
-func _build_factory_detail(root: Node3D, w: float, d: float, h: float, style: int) -> void:
+func _build_factory_detail(root: Node3D, w: float, d: float, h: float, style: int, filt: bool = false) -> void:
 	var hall_h := maxf(8.5, h * 0.78)
 	spawn_box(root, Vector3(-w * 0.08, hall_h * 0.5, 0), Vector3(w * 0.76, hall_h, d * 0.84), 0.0, mat_industrial)
 	# 3-Bay Sawtooth Factory Roof Skylights
@@ -2528,15 +2534,35 @@ func _build_factory_detail(root: Node3D, w: float, d: float, h: float, style: in
 	var stack_x := w * 0.34
 	var stack := add_mesh_node(root, "Smokestack", make_cyl(0.85, 1.45, stack_h), mat_concrete)
 	stack.position = Vector3(stack_x, stack_h * 0.5, -d * 0.28)
-	var band := add_mesh_node(root, "StackBand", make_cyl(0.95, 1.02, 2.4), mat_red_accent)
+	var band := add_mesh_node(root, "StackBand", make_cyl(0.95, 1.02, 2.4), mat_filter_green if filt else mat_red_accent)
 	band.position = Vector3(stack_x, stack_h - 3.2, -d * 0.28)
 	if smoke_enabled:
-		_add_smoke(root, Vector3(stack_x, stack_h + 0.5, -d * 0.28), 1.0)
+		_add_smoke(root, Vector3(stack_x, stack_h + 0.5, -d * 0.28), 0.27 if filt else 1.0)
+	if filt:
+		_add_scrubber(root, Vector3(stack_x, 0, -d * 0.28), hall_h)
 	# Twin Metallic Storage Silos + Connecting Pipe
 	for sz in [0.08, 0.30]:
 		var silo := add_mesh_node(root, "Silo", make_cyl(2.1, 2.1, hall_h * 0.85), mat_aluminum)
 		silo.position = Vector3(w * 0.34, hall_h * 0.425, d * sz)
 	spawn_beam(root, Vector3(w * 0.28, hall_h * 0.72, d * 0.08), Vector3(w * 0.12, hall_h * 0.72, d * 0.08), 0.45, mat_aluminum)
+
+# 집진기: a white scrubber tower with green bands between the hall and the stack (CleanAir)
+func _add_scrubber(root: Node3D, stack: Vector3, hall_h: float) -> void:
+	var top := hall_h + 5.5
+	var at := stack + Vector3(-0.6, 0, 4.9)
+	var tower := add_mesh_node(root, "Scrubber", make_cyl(1.75, 1.75, top), mat_white_mark)
+	tower.position = at + Vector3(0, top * 0.5, 0)
+	for y in [0.42, 0.70, 0.94]:
+		var ring := add_mesh_node(root, "ScrubberBand", make_cyl(1.86, 1.86, 0.9), mat_filter_green)
+		ring.position = at + Vector3(0, top * y, 0)
+	var cone := add_mesh_node(root, "ScrubberCap", make_cyl(0.6, 1.75, 1.5), mat_aluminum)
+	cone.position = at + Vector3(0, top + 0.75, 0)
+	spawn_beam(root, at + Vector3(0, top + 1.2, 0), stack + Vector3(0, top + 1.2, 0), 0.85, mat_aluminum)
+	spawn_beam(root, at + Vector3(0, hall_h * 0.55, 0), at + Vector3(-5.2, hall_h * 0.55, 0), 1.0, mat_aluminum)
+	# the bag filters on the roof
+	spawn_box(root, Vector3(at.x - 7.0, hall_h + 3.6, at.z), Vector3(5.4, 2.6, 4.2), 0.0, mat_white_mark)
+	spawn_box(root, Vector3(at.x - 7.0, hall_h + 3.3, at.z), Vector3(5.55, 0.55, 4.35), 0.0, mat_filter_green)
+	spawn_beam(root, Vector3(at.x - 4.3, hall_h + 3.8, at.z), Vector3(at.x, hall_h + 3.8, at.z), 0.8, mat_aluminum)
 
 func _build_water_station_detail(root: Node3D, w: float, d: float) -> void:
 	# Concrete riverfront deck + blue-roofed control station + dual turquoise filtration tanks + steel pipes!

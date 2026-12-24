@@ -69,6 +69,9 @@ jobs:
           - { name: no public services, args: "scenario=noservices days=60" }
           - { name: no power or water, args: "scenario=noutil days=60" }
           - { name: example city, args: "scenario=demo days=25" }
+          - { name: example city with goals, args: "scenario=demogoals days=60" }
+          - { name: a long game, args: "scenario=long days=115 seed=7" }
+          - { name: another long game, args: "scenario=long days=115 seed=33" }
     env:
       GODOT_VERSION: 4.3-stable
     steps:

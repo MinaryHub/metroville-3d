@@ -920,7 +920,7 @@ static func _tree(k: GrandModels.Kit, at: Vector3, s: float, kind: String) -> vo
 	_crown(k, at + Vector3(0, 4.4 * s, 0), 2.7 * s, 4.2 * s, kind)
 
 # Someone standing there: a guard in robe and brimmed hat (hat = 1) or a visitor in hanbok
-static func _person(q: Shape, at: Vector3, robe: Color, top: Color, hat: int) -> void:
+static func person(q: Shape, at: Vector3, robe: Color, top: Color, hat: int) -> void:
 	q.st.set_color(robe)
 	q.tube(at, 0.44 if hat == 0 else 0.34, 0.17, 1.12, 8)
 	q.st.set_color(top)
@@ -953,7 +953,7 @@ static func guard() -> ArrayMesh:
 			q.st.set_color(cols[(i + 3) % 5])
 			q.box(at + Vector3(1.55, 5.6, 0), Vector3(0.18, 2.5, 0.06))
 	for e in [[-11.0, 82.0, 0], [11.0, 82.0, 0], [-5.2, 81.6, 0], [5.2, 81.6, 0], [-19.0, 85.5, 1], [-22.0, 85.5, 1], [-25.0, 85.5, 1], [19.0, 85.5, 1], [22.0, 85.5, 1], [25.0, 85.5, 1]]:
-		_person(q, Vector3(e[0], G + (0.8 if absf(e[0]) < 9.0 else 0.0), e[1]), Color(0.62, 0.12, 0.10) if e[2] == 0 else Color(0.15, 0.27, 0.52), Color(0.16, 0.20, 0.34) if e[2] == 0 else Color(0.55, 0.14, 0.12), 1)
+		person(q, Vector3(e[0], G + (0.8 if absf(e[0]) < 9.0 else 0.0), e[1]), Color(0.62, 0.12, 0.10) if e[2] == 0 else Color(0.15, 0.27, 0.52), Color(0.16, 0.20, 0.34) if e[2] == 0 else Color(0.55, 0.14, 0.12), 1)
 	return _keep("guard", q.done())
 
 # Visitors, many of them in hired hanbok
@@ -970,7 +970,7 @@ static func visitors() -> ArrayMesh:
 		for i in range(int(e[4])):
 			var at := Vector3(float(e[0]) + rng.randf_range(-1.0, 1.0) * float(e[2]), G + (0.86 if e[1] == 88.0 else 0.06), float(e[1]) + rng.randf_range(-1.0, 1.0) * float(e[3]))
 			for j in range(rng.randi_range(1, 2)):
-				_person(q, at + Vector3(0.95 * float(j), 0, 0.2 * float(j)), skirts[rng.randi() % skirts.size()], tops[rng.randi() % tops.size()], 0)
+				person(q, at + Vector3(0.95 * float(j), 0, 0.2 * float(j)), skirts[rng.randi() % skirts.size()], tops[rng.randi() % tops.size()], 0)
 	return _keep("visitors", q.done())
 
 static func _lantern(k: GrandModels.Kit, at: Vector3) -> void:

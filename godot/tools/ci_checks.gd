@@ -8,12 +8,12 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 184
+const EXPECTED_CHECKS := 206
 const SECTIONS := ["demo_city", "bank", "council", "districts_and_hanok", "utility_lines",
 	"fire_dispatch", "traffic", "traffic_manners", "commute", "dust_scenario", "save_roundtrip",
 	"backup_and_restore", "stage1_controls", "audio_synth", "mobile_large_city", "stage3_diagnostics_and_transit",
 	"road_craft_and_ux", "stage4_landscape_and_variety", "signs_and_city_scale", "surface_shading", "map_pieces", "city_simulator_lab", "ai_tools",
-	"phone_layout", "growth_plan", "national_projects", "wide_sites", "awards_and_rank", "modes_and_daily", "front_end", "camera_feel", "sliced_ticks", "big_city_frames", "uiwang_map", "newyork_map", "seoul_map"]
+	"phone_layout", "growth_plan", "national_projects", "wide_sites", "awards_and_rank", "late_money", "elections", "extensions", "clean_air", "map_alerts", "near_models", "auto_picture", "modes_and_daily", "front_end", "camera_feel", "sliced_ticks", "big_city_frames", "uiwang_map", "newyork_map", "seoul_map"]
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -1118,7 +1118,7 @@ func growth_plan() -> void:
 	# a finished tree changes the demo city for the better
 	var a := demo()
 	var b := demo()
-	CityGrowth.grant(b, 60, "ci")
+	CityGrowth.grant(b, 80, "ci")
 	for n in CityGrowth.NODES.keys():
 		CityGrowth.adopt(b, n)
 	run_days(a, 2)
@@ -1196,6 +1196,456 @@ func national_projects() -> void:
 				if n != null:
 					n.free()
 	check("projects.models", broken.is_empty(), str(broken))
+
+# v2.1: the money of a late city. Sights draw visitors but the shops are what earns on them, so every further one brings
+# less; plans, projects and extensions cost money every day; and what the budget window lists adds up to the total
+func late_money() -> void:
+	var sim := demo()
+	run_days(sim, 1)
+	var c := TerrainField.WORLD_CENTER
+	var inc: Array = [sim._tourism_income(5000)]
+	for i in range(12):
+		var b := sim._make_building(GrandProjects.TYPES[i % 7], Vector3(c + i * 300.0, 20.0, c - 3000.0), 0.0, 1)
+		b["status"] = "active"
+		sim._register(b)
+		inc.append(sim._tourism_income(5000))
+	var room := CitySimulation.TOUR_ROOM + CitySimulation.TOUR_PER_JOB * 5000.0
+	var falling := true
+	for i in range(8, 13):        # (the second round: the same sights again)
+		falling = falling and inc[i] - inc[i - 1] < inc[i - 7] - inc[i - 8]
+	var shops := sim._tourism_income(20000)
+	check("money.sights_share_the_visitors", inc[1] > inc[0] and falling and inc[12] <= int(room * (1.0 + sim.perk("tourism"))) + 1 and shops > int(inc[12] * 1.3), "%s, with more shops %d" % [str(inc), shops])
+	var a := demo()
+	CityGrowth.grant(a, 80, "ci")
+	for n in CityGrowth.NODES.keys():
+		CityGrowth.adopt(a, n)
+	a.run_tick(0.0)
+	var pop := float(a.state["population"])
+	var by_hand := 0.0
+	for n in CityGrowth.NODES.keys():
+		by_hand += CityGrowth.RUN_COST[int(CityGrowth.NODES[n][1])] * pop / 1000.0
+	var sum := 0
+	for k in a.state.keys():
+		if str(k).begins_with("upkeep_"):
+			sum += int(a.state[k])
+	check("money.plans_cost_money", int(a.state["upkeep_growth"]) == int(round(by_hand)) and by_hand > pop * 0.1 and sum == int(a.state["daily_upkeep"]), "₩%d a day for %d people, %d = %d" % [a.state["upkeep_growth"], int(pop), sum, a.state["daily_upkeep"]])
+
+# v2.1: pledges and the vote for mayor
+func elections() -> void:
+	var sim := demo()
+	run_days(sim, 1)
+	var d := CityPolitics.data(sim)
+	var offer: Array = d["offer"]
+	var icons := icon_names()
+	var kinds := {}
+	var good := offer.size() == 6
+	for p in offer:
+		kinds[p["m"]] = true
+		good = good and not CityPolitics.reached(sim, p) and CityPolitics.text(p).find("%") != 0 and icons.has(str(CityPolitics.KINDS[p["m"]][0])) and CityPolitics.progress(sim, p) < 0.5
+	check("politics.offer", good and kinds.size() == 6 and CityPolitics.choosing(sim), ", ".join(offer.map(func(p): return CityPolitics.text(p))))
+	var early := CityPolitics.confirm(sim)
+	for i in range(3):
+		CityPolitics.toggle(sim, i)
+	var fourth := CityPolitics.toggle(sim, 3)
+	var said := CityPolitics.confirm(sim)
+	var kept: Array = []
+	sim.pledge_kept.connect(func(p): kept.append(p["m"]))
+	var pts := CityGrowth.points(sim)
+	var p1: Dictionary = d["pledges"][1]
+	p1["target"] = CityPolitics.metric(sim, p1["m"])
+	CityPolitics.check(sim)
+	CityPolitics.check(sim)
+	check("politics.pledges", early != "" and not fourth and said == "" and (d["pledges"] as Array).size() == 3 and kept.size() == 1 and CityGrowth.points(sim) == pts + CityPolitics.LV_POINTS[int(p1["lv"])] and not CityPolitics.choosing(sim),
+		"kept %s, +%d" % [str(kept), CityGrowth.points(sim) - pts])
+	var again := CitySimulation.new()
+	again.load_dict(JSON.parse_string(JSON.stringify(sim.to_dict())))
+	var d2 := CityPolitics.data(again)
+	var old := sim.to_dict()
+	(old["state"] as Dictionary).erase("politics")     # a city from before v2.1
+	var older := CitySimulation.new()
+	older.load_dict(JSON.parse_string(JSON.stringify(old)))
+	run_days(older, 1)
+	check("politics.saved", (d2["pledges"] as Array).size() == 3 and bool(d2["pledges"][1]["kept"]) and int(d2["vote"]) == int(d["vote"]) and CityPolitics.choosing(older) and int(CityPolitics.data(older)["vote"]) > int(older.state["day"]))
+	# the campaign, a won and a lost vote
+	var out := {}
+	for win in [true, false]:
+		var c := CitySimulation.new()
+		c.load_dict(JSON.parse_string(JSON.stringify(sim.to_dict())))
+		var cd := CityPolitics.data(c)
+		var called := [""]
+		c.campaign_started.connect(func(k): called[0] = k)
+		c.state["day"] = int(cd["vote"]) - CityPolitics.CAMPAIGN_DAYS
+		CityPolitics.on_day(c)
+		var open: bool = CityPolitics.choosing(c) and called[0] == "vote" and int(CityAdvisor.tips(c, 1)[0]["sev"]) > 0
+		var before := CityPolitics.forecast(c)
+		CityPolitics.toggle(c, 5)
+		var promise := CityPolitics.forecast(c) > before
+		CityPolitics.confirm(c)
+		c.state["happiness"] = 0.85 if win else 0.15
+		if not win:
+			c.state["treasury"] = -5000
+		var pt := CityGrowth.points(c)
+		c.state["day"] = int(cd["vote"])
+		CityPolitics.on_day(c)
+		out[win] = open and promise and int(cd["streak"]) == int(win) and int(cd["won"]) == int(win) and int(cd["lost"]) == int(not win) and bool(cd["joint"]) != win and is_equal_approx(c.perk("admin"), 0.0 if win else CityPolitics.JOINT_ADMIN) \
+			and CityGrowth.points(c) - pt == (CityPolitics.WIN_POINTS if win else 0) and (cd["pledges"] as Array).size() == (1 if win else 2) and int(cd["vote"]) - int(c.state["day"]) == CitySimulation.DAYS_PER_YEAR
+		if not win:
+			CityPolitics.set_on(c, false)
+			out["off"] = is_equal_approx(c.perk("admin"), 0.0) and not CityPolitics.choosing(c)
+	check("politics.vote", out[true] and out[false] and out["off"], str(out))
+	# every term in a row makes the next vote harder, up to a point; a lost one ends the row
+	var row: Array = []
+	for n in range(8):
+		d["streak"] = n
+		row.append(CityPolitics.rival_power(sim))
+	var parts := 0.0
+	for e in CityPolitics.rival_reasons(sim):
+		parts += float(e[1])
+	d["streak"] = 0
+	check("politics.terms_wear", row[1] > row[0] + 4.0 and row[4] > row[3] + 4.0 and is_equal_approx(row[7], row[6]) and row[7] <= 80.0 and absf(parts - row[7]) < 0.01, str(row.map(func(v): return roundi(v))))
+	# goals of their own: no vote
+	var sc := CitySimulation.new()
+	sc.start_scenario("newtown")
+	sc.state["population"] = 5000
+	CityPolitics.on_day(sc)
+	check("politics.not_in_scenarios", not CityPolitics.active(sc) and int(CityPolitics.data(sc)["vote"]) == 0)
+
+# v2.1: finished national projects can be extended twice
+func extensions() -> void:
+	var sim := demo()
+	sim.state["treasury"] = 5000000
+	sim.state["unlock_all"] = true
+	CityGrowth.data(sim)["pts"] = 30
+	var spot := ShotPresets.free_site(sim, "gp_wheel")
+	var b := sim._place_building_at("gp_wheel", spot["pos"], spot["yaw"], 1, false)
+	b["status"] = "active"
+	b["build_t"] = 1.0
+	b.erase("gp")
+	CityGrowth.refresh(sim)
+	sim._instant_tick()
+	var happy := sim.perk("happy")
+	var up := int(sim.state["upkeep_services"])
+	var draw := GrandProjects.tourism_of(b)
+	var money := int(sim.state["treasury"])
+	var err := GrandProjects.extend(sim, b)
+	var paid := money - int(sim.state["treasury"])
+	var twice := GrandProjects.extend(sim, b)
+	var other := GrandProjects.why_not(sim, "gp_dome")
+	GrandProjects.ext_tick(sim, b, GrandProjects.ext_len("gp_wheel", 0) * 0.5)
+	var s2 := CitySimulation.new()
+	s2.load_dict(JSON.parse_string(JSON.stringify(sim.to_dict())))
+	var b2 := GrandProjects.site(s2, "gp_wheel")
+	check("extend.begins_and_saves", err == "" and twice != "" and other != "" and paid == GrandProjects.ext_cost("gp_wheel", 0) and CityGrowth.points(sim) == 30 - GrandProjects.EXT_POINTS[0]
+		and b2.has("gpx") and absf(GrandProjects.ext_progress(b2) - 0.5) < 0.01 and b["status"] == "active", "₩%d, half done %.2f" % [paid, GrandProjects.ext_progress(b2)])
+	GrandProjects.ext_tick(sim, b, GrandProjects.ext_len("gp_wheel", 0))
+	sim._instant_tick()
+	var one: bool = GrandProjects.level(b) == 1 and not b.has("gpx") and is_equal_approx(sim.perk("happy"), happy * (1.0 + GrandProjects.EXT_FX)) and is_equal_approx(GrandProjects.tourism_of(b), draw * (1.0 + GrandProjects.EXT_TOUR)) and int(sim.state["upkeep_services"]) > up
+	GrandProjects.extend(sim, b)
+	GrandProjects.ext_tick(sim, b, GrandProjects.ext_len("gp_wheel", 1) + 1.0)
+	check("extend.pays_and_ends", one and GrandProjects.level(b) == 2 and GrandProjects.ext_why_not(sim, b) != "" and GrandProjects.why_not(sim, "gp_dome") == "" and GrandProjects.launch_fee({"gpl": 2}) > GrandProjects.launch_fee({}),
+		"upkeep %d>%d" % [up, sim.state["upkeep_services"]])
+	# every extension shows
+	var B := BuildingBuilder.new()
+	var same: Array = []
+	for t in GrandProjects.TYPES:
+		for lite in [false, true]:
+			B.mobile_simple = lite
+			var last := -1
+			for lv in range(3):
+				var rec := {"id": 1, "type": t, "pos": Vector3.ZERO, "yaw": 0.0, "w": CitySimulation.BUILDING_SPECS[t]["w"], "d": CitySimulation.BUILDING_SPECS[t]["d"], "h": 40.0, "level": 1, "status": "active", "style": 0, "gpl": lv}
+				var n: Node3D = B.build_building(rec)
+				var corners := vertices_of(n)
+				n.free()
+				if corners == last:
+					same.append("%s%s+%d" % [t, "/lite" if lite else "", lv])
+				last = corners
+				if lv < 2:
+					rec["gpx"] = {"t": GrandProjects.ext_len(t, lv) * 0.5, "k": 0}
+					B.build_building(rec).free()
+	check("extend.every_step_shows", same.is_empty(), str(same))
+
+func vertices_of(n: Node) -> int:
+	var out := 0
+	for m in n.find_children("*", "MeshInstance3D", true, false) + n.find_children("*", "MultiMeshInstance3D", true, false):
+		var mesh: Mesh = m.mesh if m is MeshInstance3D else (m.multimesh.mesh if m.multimesh != null else null)
+		var times: int = 1 if m is MeshInstance3D else (m.multimesh.instance_count if m.multimesh != null else 0)
+		if mesh != null:
+			for s in range(mesh.get_surface_count()):
+				out += (mesh.surface_get_arrays(s)[Mesh.ARRAY_VERTEX] as PackedVector3Array).size() * times
+	return out
+
+# v2.1: which factories make which homes ill, and what filters change
+func clean_air() -> void:
+	var sim := demo()
+	run_days(sim, 1)
+	sim.state["treasury"] = 200000
+	# a street of homes right beside the factories
+	var inds := sim.buildings.filter(func(b): return b["type"] == "ind")
+	var sick := CleanAir.homes(sim)
+	var plan := CleanAir.plan(sim, sick)
+	var poor := int(sim.state["treasury"])
+	sim.state["treasury"] = 10
+	var no_money := CleanAir.fit(sim, plan["fit"])
+	sim.state["treasury"] = poor
+	var capped := CleanAir.plan(sim, sick, int(plan["cost"]) / 2)
+	var err := CleanAir.fit(sim, plan["fit"])
+	run_days(sim, 0.5)
+	var ids := {}
+	for b in sick:
+		ids[b["id"]] = true
+	var still := CleanAir.homes(sim).filter(func(b): return ids.has(b["id"])).size()
+	check("air.filters_help", sick.size() >= 4 and err == "" and no_money != "" and (plan["fit"] as Array).size() > 0 and (plan["fit"] as Array).size() < inds.size() and int(plan["solved"]) > 0
+		and still <= sick.size() - int(plan["solved"]) + 1 and int(capped["cost"]) <= int(plan["cost"]) / 2 and poor - int(plan["cost"]) - int(sim.state["treasury"]) < 100000,
+		"%d homes, %d of %d factories for ₩%d, %d promised, %d left" % [sick.size(), (plan["fit"] as Array).size(), inds.size(), plan["cost"], plan["solved"], still])
+	var s2 := CitySimulation.new()
+	s2.load_dict(JSON.parse_string(JSON.stringify(sim.to_dict())))
+	var B := BuildingBuilder.new()
+	var f := sim.get_building(int(plan["fit"][0]))
+	var with_n: Node3D = B.build_building(f)
+	var g := f.duplicate()
+	g.erase("filt")
+	var without: Node3D = B.build_building(g)
+	check("air.filters_saved_and_seen", bool(s2.get_building(int(f["id"])).get("filt", false)) and vertices_of(with_n) > vertices_of(without) and is_equal_approx(sim._poll_mult(f) / CleanAir.FILTER, sim._poll_mult(g)))
+	with_n.free()
+	without.free()
+
+# v2.1: warnings on the map: neighbours with the same trouble share a badge, a click names cause and cure
+func map_alerts() -> void:
+	var sim := demo()
+	run_days(sim, 1)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4
+	var list: Array = []
+	for i in range(300):
+		var mid: Vector3 = [Vector3(8000, 20, 8000), Vector3(9200, 20, 8100), Vector3(8300, 20, 9400)][i % 3]
+		list.append([["pollution", "goods"][int(i % 5 == 0)], mid + Vector3(rng.randf_range(-90, 90), 0, rng.randf_range(-90, 90)), i])
+	var sizes: Array = []
+	var whole := true
+	for cell in [0.0, 56.0, 224.0, 896.0]:
+		var gs := CityAlerts.group(list, cell)
+		var seen := {}
+		for g in gs:
+			whole = whole and int(g["n"]) == (g["ids"] as Array).size()
+			for id in g["ids"]:
+				whole = whole and not seen.has(id) and list[id][0] == g["kind"]
+				seen[id] = true
+			whole = whole and list.any(func(e): return e[1] == g["pos"])
+		whole = whole and seen.size() == 300
+		sizes.append(gs.size())
+	check("alerts.neighbours_share_a_badge", whole and sizes[0] == 300 and sizes[1] < 150 and sizes[2] <= 14 and sizes[3] <= 6, str(sizes))
+	var h := SkylinesHUD.new()
+	h.setup(sim)
+	root.add_child(h)
+	# every kind of trouble has a cause and something to do about it, and the tools it names exist
+	var bad: Array = []
+	var homes := sim.buildings.filter(func(b): return b["zoned"] and b["status"] == "active").slice(0, 6)
+	for kind in CityAlerts.KINDS:
+		var was := homes.map(func(b): return [b["status"], b["has_power"], b["has_water"], b["problems"]])
+		for b in homes:
+			b["problems"] = [kind] if kind in ["goods", "pollution", "garbage"] else []
+			b["status"] = {"fire": "burning", "flood": "flooded", "abandoned": "abandoned"}.get(kind, "active")
+			b["has_power"] = kind != "power"
+			b["has_water"] = kind != "water"
+		var e := CityAlerts.explain(sim, kind, homes.map(func(b): return b["id"]))
+		if int(e["n"]) != 6 or (e["lines"] as Array).is_empty() or (e["acts"] as Array).is_empty():
+			bad.append(kind)
+		for a in e["acts"]:
+			if a.has("go") and (a["go"] as Dictionary).has("tool"):
+				var t: Array = a["go"]["tool"]
+				if not has_tool(h, t):
+					bad.append("%s: %s" % [kind, str(t)])
+		for i in range(homes.size()):
+			homes[i]["status"] = was[i][0]
+			homes[i]["has_power"] = was[i][1]
+			homes[i]["has_water"] = was[i][2]
+			homes[i]["problems"] = was[i][3]
+	check("alerts.cause_and_cure", bad.is_empty(), str(bad))
+	# on the screen: badges do not cover each other, a tap opens the card, its button does the work and the badge goes
+	h.council.start_screen.visible = false
+	var cam := SkylinesCamera.new()
+	root.add_child(cam)
+	cam.make_current()
+	cam.target = Vector3(TerrainField.WORLD_CENTER, 24.0, TerrainField.WORLD_CENTER)
+	cam.distance = 1500.0
+	cam.pitch_deg = 55.0
+	cam.snap_immediately()
+	var r := CityRenderer.new()
+	root.add_child(r)
+	var al := AlertLayer.new()
+	al.setup(h, sim, cam, r)
+	al.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	al.size = h._root.get_viewport_rect().size
+	sim.state["treasury"] = 300000
+	al.look(100000)
+	al.place(true)
+	var close_by := false
+	for i in range(al._shown.size()):
+		for j in range(i):
+			close_by = close_by or (al._shown[i]["at"] as Vector2).distance_to(al._shown[j]["at"]) < al.radius * 1.7
+	var spoken := 0
+	for s in al._shown:
+		spoken += (s["ids"] as Array).size()
+		for m in s["more"]:
+			spoken += (m as Array).size()
+	var smoke := al._shown.filter(func(s): return s["kind"] == "pollution")
+	var opened: bool = not smoke.is_empty() and al.tap((smoke[0] if not smoke.is_empty() else {"at": Vector2.ZERO})["at"]) and al.card.visible
+	var missed := al.tap(Vector2(-500, -500))
+	var acts := al.card.find_children("*", "Button", true, false).filter(func(b): return (b as Button).text.find("저감장치") >= 0)
+	var before := inds_with_filter(sim)
+	if not acts.is_empty():
+		(acts[0] as Button).pressed.emit()
+	check("alerts.badge_card_button", al._shown.size() >= 1 and al._shown.size() < maxi(2, al._list.size()) and spoken <= al._list.size() and not close_by and opened and not missed and not acts.is_empty() and inds_with_filter(sim) > before and not al.card.visible,
+		"%d badges for %d houses, filters %d>%d" % [al._shown.size(), al._list.size(), before, inds_with_filter(sim)])
+	for n in [h, cam, r]:
+		n.free()
+
+func inds_with_filter(sim: CitySimulation) -> int:
+	return sim.buildings.filter(func(b): return bool(b.get("filt", false))).size()
+
+# [category, item, tab] as the tool dock knows them
+func has_tool(h: SkylinesHUD, t: Array) -> bool:
+	h._active_cat = ""
+	h.select_tool_item(t[0])
+	return h._item_buttons.has(t[1])
+
+# v2.1: phones show the real models round the place looked at; the same houses are folded away in the merged blocks
+func near_models() -> void:
+	var sim := demo()
+	run_days(sim, 0.2)
+	var r := CityRenderer.new()
+	r._ready()
+	r.B.mobile_simple = true
+	r.B.no_labels = true
+	r.near_models = true
+	r.batched_roads = true
+	r.road_detail = 0
+	r.forest_scale = 0.0
+	r.shadow_proxies = false
+	r.rebuild_world(sim)
+	var n := r.near
+	# the spans of the houses cover every merged mesh exactly once
+	var whole: bool = n.on and r._schunks.size() > 0
+	for k in r._schunks:
+		var ch: Dictionary = r._schunks[k]
+		var got: Array = (ch["verts"] as Array).map(func(_v): return [])
+		for bid in ch["spans"]:
+			var sp: PackedInt32Array = ch["spans"][bid]
+			for i in range(0, sp.size(), 3):
+				(got[sp[i]] as Array).append([sp[i + 1], sp[i + 2]])
+		for s in range(got.size()):
+			(got[s] as Array).sort_custom(func(a, b): return a[0] < b[0])
+			var next := 0
+			for e in got[s]:
+				whole = whole and int(e[0]) == next
+				next += int(e[1])
+			whole = whole and next == (ch["verts"][s] as PackedVector3Array).size()
+	check("near.every_corner_has_its_house", whole, "%d merged areas" % r._schunks.size())
+	var at := PerfCheck._middle(sim)
+	n.radius = 165.0
+	n.from_dist = 380.0
+	settle(n, at)
+	var inside := sim.buildings.filter(func(b): return r._schunk_of.has(b["id"]) and NearView.gap(NearView.cell_at(b["pos"]), at) <= n.radius)
+	var shown := inside.filter(func(b): return n.cells.has(NearView.cell_at(b["pos"])) and n.cells[NearView.cell_at(b["pos"])]["ids"].has(b["id"])).size()
+	var gone: Dictionary = inside[0]
+	var k0 := NearView.cell_at(gone["pos"])
+	r.remove_building(gone["id"])
+	var stale: bool = n.cells[k0]["stale"]
+	r._flush_schunks(true)
+	settle(n, at)
+	var out: bool = n.cells.has(k0) and not n.cells[k0]["ids"].has(gone["id"]) and not n.cells[k0]["stale"]
+	var cells := n.cells.size()
+	n.update(at + Vector3(900, 0, 0), 200.0, 0)
+	var left := n.cells.size()
+	n.update(at, 2500.0)
+	check("near.models_come_and_go", inside.size() >= 20 and shown == inside.size() and stale and out and cells > 2 and left < cells and n.cells.is_empty() and not n.pending(), "%d of %d houses, %d cells" % [shown, inside.size(), cells])
+	# a block is as tall as the model it stands for
+	var off := {}
+	var seen := {}
+	for b in sim.buildings:
+		var kind := "%s/%d" % [b["type"], int(b["style"]) % 12]
+		if not b["zoned"] or not BuildingBuilder.SIMPLE_TYPES.has(b["type"]) or int(seen.get(kind, 0)) >= 2 or b["status"] != "active":
+			continue
+		seen[kind] = int(seen.get(kind, 0)) + 1
+		var tops: Array = []
+		for simple in [true, false]:
+			r.B.mobile_simple = simple
+			r.B.simple = simple
+			var m := r.B.build_building(b)
+			tops.append(top_of(m))
+			m.free()
+		if absf(tops[0] - tops[1]) > maxf(4.0, tops[1] * 0.25):
+			off["%s #%d" % [kind, b["id"]]] = "%.0f/%.0f" % tops
+	check("near.blocks_as_tall_as_models", off.size() <= seen.size() / 12 and seen.size() > 12, "%d kinds, off: %s" % [seen.size(), str(off)])
+	r.free()
+
+func settle(n: NearView, at: Vector3) -> void:
+	for i in range(400):
+		if n.update(at, 200.0, 50000):
+			return
+
+func top_of(n: Node3D) -> float:
+	var y := 0.0
+	for m in n.find_children("*", "MeshInstance3D", true, false):
+		if m.mesh == null:
+			continue
+		var t := Transform3D()
+		var p: Node = m
+		while p != n and p is Node3D:
+			t = (p as Node3D).transform * t
+			p = p.get_parent()
+		y = maxf(y, (t * m.mesh.get_aabb()).end.y)
+	return y
+
+# v2.1: the picture of a phone follows what it can do: sharper while there is room, coarser when frames come late, and
+# it settles. The phones here are made of numbers: milliseconds of the graphics chip (fixed, and at the full resolution)
+# and of the processor for each quality level, and how much slower it gets when it is hot.
+func auto_picture() -> void:
+	var phones := [
+		# name, starts at, chip fixed, chip per full picture, processor, hot, may end at, frames per second at the end
+		["strong", 2, [2.0, 2.5, 3.5, 5.0], [3.0, 4.0, 6.0, 9.0], [4.0, 5.0, 6.0, 7.0], 1.0, [2, 2], 57.0],
+		["strong, gets hot", 2, [2.0, 2.5, 3.5, 5.0], [6.0, 8.0, 12.0, 18.0], [4.0, 5.0, 6.0, 7.0], 2.0, [2, 2], 48.0],
+		["guessed too low", 0, [2.0, 2.5, 3.5, 5.0], [5.0, 7.0, 11.0, 18.0], [4.0, 5.0, 6.0, 7.0], 1.0, [0, 0], 28.5],
+		["middle", 1, [6.0, 9.0, 13.0, 20.0], [12.0, 18.0, 30.0, 50.0], [8.0, 10.0, 14.0, 20.0], 1.0, [1, 1], 42.0],
+		["weak", 0, [8.0, 14.0, 24.0, 40.0], [60.0, 80.0, 120.0, 200.0], [18.0, 24.0, 40.0, 60.0], 1.0, [0, 0], 26.0],
+		["weak, guessed too high", 1, [12.0, 26.0, 40.0, 60.0], [60.0, 90.0, 120.0, 200.0], [18.0, 24.0, 40.0, 60.0], 1.0, [0, 0], 26.0],
+		["slow processor", 0, [4.0, 6.0, 8.0, 12.0], [8.0, 12.0, 20.0, 30.0], [46.0, 60.0, 80.0, 90.0], 1.0, [0, 0], 19.0],
+	]
+	var bad: Array = []
+	var told: Array = []
+	for d in phones:
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 5
+		var t := AutoTune.new()
+		t.on = true
+		t.begin(d[1])
+		var now := 0.0
+		var late_steps := 0
+		while now < 1200.0:
+			var hot: float = d[5] if now > 360.0 else 1.0
+			var ms := maxf((d[2][t.level] + d[3][t.level] * t.scale * t.scale) * hot, d[4][t.level] * (1.0 + (hot - 1.0) * 0.4)) * rng.randf_range(0.93, 1.07)
+			ms = maxf(ms, 1000.0 / t.goal()) + (rng.randf_range(20.0, 90.0) if rng.randf() < 0.01 else 0.0)
+			now += ms / 1000.0
+			if not t.frame(ms / 1000.0).is_empty() and now > 600.0:
+				late_steps += 1
+		if t.level < d[6][0] or t.level > d[6][1] or t.fps < float(d[7]) or t.scale < AutoTune.LO[t.level] - 0.01 or t.scale > AutoTune.HI[t.level] + 0.01 or late_steps > 6:
+			bad.append(d[0])
+		told.append("%s: %d/%d%% %dfps" % [d[0], t.level, roundi(t.scale * 100.0), roundi(t.fps)])
+		if d[0] == "guessed too low" and t.want != 1:
+			bad.append("no better level next time")
+	check("picture.settles", bad.is_empty(), "%s %s" % [str(bad), "; ".join(told)])
+	var wrong: Array = []
+	for g in [["Adreno (TM) 740", 2], ["Adreno (TM) 610", 0], ["Adreno (TM) 642L", 1], ["Adreno (TM) 650", 1], ["Adreno (TM) 830", 2], ["Adreno (TM) 810", 1], ["Adreno (TM) 702", 0], ["Mali-G710", 2], ["Mali-G71", 0],
+			["Mali-G78", 1], ["Mali-G57", 0], ["Mali-G610", 1], ["Mali-G715-Immortalis MC11", 2], ["Samsung Xclipse 940", 2], ["Samsung Xclipse 530", 1], ["PowerVR Rogue GE8320", 0], ["Something new", 1]]:
+		if AutoTune.tier(g[0]) != g[1]:
+			wrong.append(g[0])
+	check("picture.first_guess", wrong.is_empty() and AutoTune.tier("Adreno (TM) 740", 4000000000) == 1 and AutoTune.tier("Mali-G78", 2800000000) == 0, str(wrong))
+	var frames := PackedFloat32Array()
+	frames.resize(200)
+	frames.fill(0.01)
+	frames[50] = 0.1
+	frames[90] = 0.2
+	var m := PerfCheck.measure(frames)
+	check("picture.measured", absf(m[0] - 200.0 / 2.28) < 0.1 and absf(m[1] - 2.0 / 0.3) < 0.1 and PerfCheck.measure(PackedFloat32Array())[0] == 0.0, "%.1f %.1f" % m)
 
 # The palace takes 150 x 190 m: the ground is graded to the street in front, undo gives the slope back, no road runs through
 func wide_sites() -> void:
@@ -1359,14 +1809,15 @@ func front_end() -> void:
 	h.setup(sim)
 	h.model_builder = BuildingBuilder.new()
 	h.goals.bind(sim)
+	CityPolitics.on_day(sim)
 	var pages := 0
-	for t in range(4):
+	for t in range(5):
 		h.goals.open(t)
 		h.goals.refresh(sim)
 		if h.goals.is_open() and h.goals.tab == t and (h.goals._pages[t] as Control).visible and h.goals._pages[t].find_children("*", "Button", true, false).size() + h.goals._pages[t].find_children("*", "Label", true, false).size() > 5:
 			pages += 1
-	h.goals.toggle(3)
-	check("front.goals_window", pages == 4 and not h._has_blocking_panel_open(), "%d pages" % pages)
+	h.goals.toggle(4)
+	check("front.goals_window", pages == 5 and h.goals._pages.size() == 5 and not h._has_blocking_panel_open(), "%d pages" % pages)
 	var st := h.council.start
 	st.show_title()
 	var hidden: bool = not h._root.visible
@@ -1402,6 +1853,12 @@ func front_end() -> void:
 		for m in names.search_all(FileAccess.get_file_as_string("res://scripts/%s.gd" % f)):
 			if not icons.has(m.get_string(1)):
 				missing[m.get_string(1)] = f
+	for m in RegEx.create_from_string("_tip\\(\"[a-z_]+\".*?, \"([a-z_]+)\", [A-Z]+[ ,]").search_all(FileAccess.get_file_as_string("res://scripts/city_advisor.gd")):
+		if not icons.has(m.get_string(1)):
+			missing[m.get_string(1)] = "advice"
+	for k in CityPolitics.KINDS:
+		if not icons.has(str(CityPolitics.KINDS[k][0])):
+			missing[str(CityPolitics.KINDS[k][0])] = "pledge " + str(k)
 	for t in QuickTools.TOOLS:
 		if not icons.has(str(t[5])):
 			missing[str(t[5])] = "tool " + str(t[3])

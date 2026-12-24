@@ -18,6 +18,8 @@ var _train_paths: Array = []      # [{pts: PackedVector3Array, cum: PackedFloat3
 var _overlay_line_mats: Dictionary = {}
 var _sim_ref: CitySimulation
 var far := FarView.new()          # merged stand-ins for the distant city (phones, large maps)
+var near := NearView.new()
+var near_models := false            # phones: the real models round the place looked at
 var greens := CityGreens.new()    # courtyard trees, hedges and parked cars between the buildings
 
 const VEH_KINDS := ["sedan", "suv", "truck", "bus", "fire", "ambulance", "police", "garbage"]
@@ -36,7 +38,6 @@ var simple_buildings_from: int = SIMPLE_BUILDINGS_FROM
 var forest_scale: float = 1.0            # 1.0 = full forest; < 1 = reduced density & simpler canopies
 var forest_vis_range: float = 5200.0
 var road_stream_near: float = ROAD_STREAM_NEAR
-var max_icons: int = 400
 var _traffic_mesh: MeshInstance3D
 var _route_mesh: MeshInstance3D
 var _guide_mesh: MeshInstance3D
@@ -91,9 +92,7 @@ var _shadow_of: Dictionary = {}        # bid -> Vector2i
 var _shadow_dirty: Dictionary = {}     # Vector2i -> msec when it became dirty
 var _shadow_mat: StandardMaterial3D
 var _bnodes: Dictionary = {}     # bid -> Node3D
-var _icons: Dictionary = {}      # bid -> Sprite3D
 var _rotors: Dictionary = {}     # bid -> Node3D
-var _icon_tex: Dictionary = {}
 var _road_mesh_entries: Array[Dictionary] = []
 var _overlay_mats: Dictionary = {}
 var _hover_mat: ShaderMaterial
@@ -154,7 +153,7 @@ func _ready() -> void:
 	_cherry_mm_mat.vertex_color_use_as_albedo = true
 	_cherry_mm_mat.roughness = 0.78
 	_cherry_mm_mat.metallic = 0.0
-	icons_root = Node3D.new(); icons_root.name = "ProblemIcons"; add_child(icons_root)
+	icons_root = Node3D.new(); icons_root.name = "AlertsOn"; add_child(icons_root)      # (its visibility switches the AlertLayer)
 	transit_root = Node3D.new(); transit_root.name = "TransitStops"; add_child(transit_root)
 	transit_overlay = Node3D.new(); transit_overlay.name = "TransitOverlay"; transit_overlay.visible = false; add_child(transit_overlay)
 
@@ -251,6 +250,7 @@ func _process(delta: float) -> void:
 	update_far(delta)
 	if not _stream_hold:
 		greens.update(stream_focus)
+		_update_near()
 	_iv_step(2500)
 	flush_usec = Time.get_ticks_usec() - ft
 	_update_street_lights(delta)
@@ -261,12 +261,7 @@ func _process(delta: float) -> void:
 		var rotor: Node3D = _rotors[bid]
 		if is_instance_valid(rotor):
 			rotor.rotate_z(delta * float(rotor.get_meta("spin", 2.2)))
-	# gentle bob of problem icons
 	var t := Time.get_ticks_msec() * 0.001
-	for bid in _icons.keys():
-		var ic: Sprite3D = _icons[bid]
-		if is_instance_valid(ic):
-			ic.position.y = ic.get_meta("base_y") + sin(t * 2.4 + float(bid)) * 0.8
 	if _event_fx != null and _event_fx.visible:
 		var pulse := 0.88 + 0.14 * sin(t * 3.1)
 		if _event_ring != null:
@@ -282,6 +277,10 @@ func update_far(delta: float, force: bool = false) -> void:
 		return
 	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
 	far.update(delta, cam.global_position if cam != null else stream_focus, force)
+
+func _update_near(usec: int = -1) -> bool:
+	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+	return cam == null or near.update(stream_focus, cam.global_position.distance_to(stream_focus), usec)
 
 func set_night_factor(night_val: float) -> void:
 	B.set_night_factor(night_val)
@@ -481,9 +480,10 @@ func rebuild_world(sim: CitySimulation) -> void:
 	_schunk_of.clear()
 	_schunk_dirty.clear()
 	_sjob = {}
+	near.clear()
+	near.r = self
 	far.clear()
 	far.on = B.mobile_simple and batched_roads and sim.buildings.size() >= FarView.FROM_BUILDINGS
-	_icons.clear()
 	_rotors.clear()
 	_road_mesh_entries.clear()
 	_traffic_mesh = null
@@ -500,6 +500,7 @@ func rebuild_world(sim: CitySimulation) -> void:
 	_road_flags_key = ""
 	var t2 := Time.get_ticks_msec()
 	B.simple = B.mobile_simple or sim.buildings.size() > simple_buildings_from
+	near.on = near_models and B.simple
 	for b in sim.buildings:
 		add_building(b)
 	_flush_schunks()
@@ -603,9 +604,10 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	_schunk_of.clear()
 	_schunk_dirty.clear()
 	_sjob = {}
+	near.clear()
+	near.r = self
 	far.clear()
 	far.on = B.mobile_simple and batched_roads and sim.buildings.size() >= FarView.FROM_BUILDINGS
-	_icons.clear()
 	_rotors.clear()
 	_road_mesh_entries.clear()
 	_traffic_mesh = null
@@ -657,6 +659,7 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	_build_railways()
 	_road_flags_key = ""
 	B.simple = B.mobile_simple or sim.buildings.size() > simple_buildings_from
+	near.on = near_models and B.simple
 	var list: Array = sim.buildings.duplicate()
 	var n := list.size()
 	var slice_t := Time.get_ticks_msec()
@@ -672,6 +675,10 @@ func rebuild_world_async(sim: CitySimulation, progress: Callable) -> void:
 	greens.setup(sim, B, _veh_mat)
 	greens.reset()
 	greens.flush(stream_focus, 24)
+	var near_t := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - near_t < 1500 and not _update_near(60000):
+		await get_tree().process_frame
+		if gen != _world_gen: return
 	progress.call(0.96, "용도지역·교통 정리 중…")
 	await get_tree().process_frame
 	if gen != _world_gen: return
@@ -1516,12 +1523,12 @@ static func _vis_sig(b: Dictionary) -> String:
 	if b["type"] == "landfill":
 		fill_b = int(10.0 * float(b.get("fill_amt", 0.0)) / float(CitySimulation.BUILDING_SPECS["landfill"]["gar_store"]))
 	return "%s|%s|%d|%d|%.2f|%.2f|%.2f|%.3f|%s|%s|%s|%d" % [b["type"], b["status"], int(b["level"]), int(b["style"]), float(b["w"]), float(b["d"]),
-		float(b["h"]), float(b["yaw"]), str(b["pos"]), str(b.get("hagwon", false)) + str(b.get("dspec", "")) + str(b.get("hanok", false)), str(b.get("name", "")), fill_b] + ("|%d" % int(b["gp"]["k"]) if b.has("gp") else "")
+		float(b["h"]), float(b["yaw"]), str(b["pos"]), str(b.get("hagwon", false)) + str(b.get("dspec", "")) + str(b.get("hanok", false)), str(b.get("name", "")), fill_b] + ("|%d" % int(b["gp"]["k"]) if b.has("gp") else "") \
+		+ ("|x%d%s" % [int(b.get("gpl", 0)), b.has("gpx")] if b.has("gpl") or b.has("gpx") else "") + ("|f" if b.get("filt", false) else "")
 
 func queue_building(b: Dictionary) -> void:
 	var bid: int = b["id"]
 	if (_bnodes.has(bid) or _schunk_of.has(bid)) and not _build_queue.has(bid) and _bsig.get(bid, "") == _vis_sig(b):
-		_update_icon(b)
 		if _info_mode != "none":
 			_apply_building_overlay(b)
 		return
@@ -1599,6 +1606,8 @@ func _flush_schunks(force: bool = true) -> void:
 			var node := B.build_building(b)
 			node.free()
 			_far_end(b, _schunk_of.get(b["id"]) == k)
+			if near.on:
+				_sjob["spans"][b["id"]] = NearView.spans_since(_sjob["acc"], _sjob["at"])
 			i += 1
 			if not force and Time.get_ticks_usec() - t0 > build_budget_usec:
 				break
@@ -1634,7 +1643,7 @@ func _next_schunk(force: bool) -> bool:
 			_schunks.erase(k)
 			_iv_stale = true
 			continue
-		_sjob = {"k": k, "list": (ch["members"] as Dictionary).values(), "i": 0, "acc": {}}
+		_sjob = {"k": k, "list": (ch["members"] as Dictionary).values(), "i": 0, "acc": {}, "spans": {}, "at": []}
 		return true
 	return false
 
@@ -1662,6 +1671,10 @@ func _finish_schunk(k: Vector2i, acc: Dictionary, origin: Vector3) -> void:
 		cm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_building_parent(origin).add_child(cm)
 	ch["node"] = cm
+	if near.on:
+		ch["spans"] = _sjob["spans"]
+		ch["verts"] = acc.values().map(func(a): return a["v"])
+		near.chunk_ready(ch)
 	_iv_stale = true
 
 func _building_parent(p: Vector3) -> Node3D:
@@ -1690,7 +1703,7 @@ func add_building(b: Dictionary) -> void:
 	if old != null:
 		_bnodes.erase(b["id"])   # stays up until the chunk it moves into is ready
 	var far_boxes = far.parts.get(b["id"]) if simple else null
-	remove_building(b["id"])
+	remove_building(b["id"], simple)
 	greens.add_building(b)
 	t = _pa("remove", t)
 	if simple:
@@ -1705,9 +1718,9 @@ func add_building(b: Dictionary) -> void:
 		_schunks[k]["members"][b["id"]] = b
 		_schunk_of[b["id"]] = k
 		_schunk_dirty[k] = true
+		near.touch(b["pos"])
 		_bsig[b["id"]] = _vis_sig(b)
 		_clear_trees_circle(b["pos"], Vector2(b["w"], b["d"]).length() * 0.5 + 2.0)
-		_update_icon(b)
 		return
 	_far_begin(b)
 	var node := B.build_building(b)
@@ -1741,20 +1754,24 @@ func add_building(b: Dictionary) -> void:
 		_shadow_members[k][b["id"]] = true
 		if not _shadow_dirty.has(k):
 			_shadow_dirty[k] = Time.get_ticks_msec()
-	_update_icon(b)
 	if _info_mode != "none":
 		_apply_building_overlay(b)
 
 func update_building(b: Dictionary) -> void:
 	add_building(b)
 
-func remove_building(bid: int) -> void:
+func remove_building(bid: int, comes_back: bool = false) -> void:
 	_build_queue.erase(bid)
 	greens.remove_building(bid)
 	_bsig.erase(bid)
 	far.drop_building(bid)
 	if _schunk_of.has(bid):
 		var k: Vector2i = _schunk_of[bid]
+		if near.on and _schunks.has(k):
+			var p: Vector3 = _schunks[k]["members"][bid]["pos"]
+			if not comes_back:
+				near.gone(bid, p)
+			near.touch(p)
 		_schunk_of.erase(bid)
 		if _schunks.has(k):
 			(_schunks[k]["members"] as Dictionary).erase(bid)
@@ -1772,67 +1789,12 @@ func remove_building(bid: int) -> void:
 		(_shadow_members[k] as Dictionary).erase(bid)
 		if not _shadow_dirty.has(k):
 			_shadow_dirty[k] = Time.get_ticks_msec()
-	if _icons.has(bid):
-		(_icons[bid] as Node).queue_free()
-		_icons.erase(bid)
 
 func get_building_mesh(bid: int) -> MeshInstance3D:
 	if not _bnodes.has(bid):
 		return null
 	var n: Node3D = _bnodes[bid]
 	return n.get_meta("merged") if n.has_meta("merged") else null
-
-# ---------------------------------------------------------------------------
-# Problem notification icons
-# ---------------------------------------------------------------------------
-func _update_icon(b: Dictionary) -> void:
-	var bid: int = b["id"]
-	var kind := ""
-	if b["status"] == "burning":
-		kind = "fire"
-	elif b["status"] == "abandoned":
-		kind = "abandoned"
-	else:
-		var probs: Array = b.get("problems", [])
-		if not b["has_power"]: kind = "power"
-		elif not b["has_water"]: kind = "water"
-		elif probs.has("goods"): kind = "goods"
-		elif probs.has("pollution"): kind = "pollution"
-		elif probs.has("garbage"): kind = "garbage"
-	if b["status"] == "flooded":
-		kind = "flood"
-	if kind == "":
-		if _icons.has(bid):
-			(_icons[bid] as Node).queue_free()
-			_icons.erase(bid)
-		return
-	var sp: Sprite3D
-	if _icons.has(bid):
-		sp = _icons[bid]
-	else:
-		if _icons.size() >= max_icons:
-			return
-		sp = Sprite3D.new()
-		sp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		sp.fixed_size = true
-		sp.pixel_size = 0.00026
-		sp.no_depth_test = true
-		sp.render_priority = 10
-		sp.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-		sp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		icons_root.add_child(sp)
-		_icons[bid] = sp
-	sp.texture = _get_icon_texture(kind)
-	var by: float = b["pos"].y + b["h"] + 9.0
-	sp.position = Vector3(b["pos"].x, by, b["pos"].z)
-	sp.set_meta("base_y", by)
-
-func _get_icon_texture(kind: String) -> Texture2D:
-	if _icon_tex.has(kind):
-		return _icon_tex[kind]
-	var tex := ImageTexture.create_from_image(UiIcons.make_problem_icon(kind, 96))
-	_icon_tex[kind] = tex
-	return tex
 
 # ---------------------------------------------------------------------------
 # Zoning grid
@@ -2494,25 +2456,10 @@ func update_event_beacon(sim: CitySimulation) -> void:
 	_event_ring_mat.albedo_color = Color(col.r, col.g, col.b, 0.82)
 	_event_fx.visible = true
 
-func refresh_icons(sim: CitySimulation) -> void:
+# What changes by the second: the event beacon, the state of the lines (the warnings themselves: AlertLayer)
+func refresh_status(sim: CitySimulation) -> void:
 	update_event_beacon(sim)
 	refresh_utility_status(sim)
-	var big := sim.buildings.size() > 800
-	var focus := Vector2(stream_focus.x, stream_focus.z)
-	var r2 := 1500.0 * 1500.0
-	if big:
-		# Drop icons that moved far from the camera before adding nearby ones
-		for bid in _icons.keys():
-			var sp: Node3D = _icons[bid]
-			if not is_instance_valid(sp) or Vector2(sp.position.x - focus.x, sp.position.z - focus.y).length_squared() > r2:
-				if is_instance_valid(sp):
-					sp.queue_free()
-				_icons.erase(bid)
-		for b in sim.buildings_near(stream_focus, 1500.0):
-			_update_icon(b)
-		return
-	for b in sim.buildings:
-		_update_icon(b)
 
 func set_map_mode(on: bool, sim: CitySimulation) -> void:
 	map_mode = on

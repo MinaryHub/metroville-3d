@@ -4,7 +4,7 @@ extends RefCounted
 # 다음 할 일: looks at the city the way an experienced player would and names what is worth doing now, most urgent
 # first. Every tip says why and leads straight to the tool, window or place that solves it.
 #   {id, sev, icon, color, title, line, act, go}
-#   go: {"tool": [category, item, tab]} | {"iv": infoview} | {"panel": key} | {"goals": tab} | {"pos": Vector3, "bid": id}
+#   go: {"tool": [category, item, tab]} | {"iv": infoview} | {"panel": key} | {"goals": tab} | {"alert": kind} | {"pos": Vector3, "bid": id}
 
 const RED := Color(1.0, 0.46, 0.42)
 const AMBER := Color(1.0, 0.78, 0.34)
@@ -113,6 +113,8 @@ static func tips(sim: CitySimulation, most: int = 3) -> Array:
 	# --- people ----------------------------------------------------------------------------------------------------
 	if pop > 400 and float(st["happiness"]) < 0.52:
 		out.append(_tip("park", 52, "park", GREEN, "시민이 지쳐 있습니다", "행복도 %d%% — 공원과 광장이 도움이 됩니다" % int(float(st["happiness"]) * 100.0), "공원 짓기", {"tool": ["park", "park", 0], "iv": "happiness"}))
+	if float(st.get("poll_homes", 0.0)) > 0.02 and int(st.get("poll_n", 0)) >= 4:
+		out.append(_tip("smoke", minf(76.0, 55.0 + 90.0 * float(st["poll_homes"])), "filter", AMBER, "매연에 시달리는 집 %d채" % int(st["poll_n"]), "원인 공장을 찾아 저감장치를 답니다", "원인 보기", {"alert": "pollution"}))
 	if pop > 900 and _count(sim, "school") == 0 and sim.is_building_unlocked("school"):
 		out.append(_tip("school", 57, "edu", BLUE, "학교가 없습니다", "아이들이 배울 곳이 필요합니다", "학교 짓기", {"tool": ["edu", "school", 0]}))
 	# --- the long game ---------------------------------------------------------------------------------------------
@@ -122,12 +124,32 @@ static func tips(sim: CitySimulation, most: int = 3) -> Array:
 			if CityGrowth.why_not(sim, id) == "":
 				out.append(_tip("growth", 49.0 + minf(12.0, float(pts)), "growth", GREEN, "발전 점수 %d점을 쓸 수 있습니다" % pts, "도시를 영구히 바꾸는 계획을 고르세요", "발전 계획", {"goals": 0}))
 				break
-	if GrandProjects.current(sim).is_empty():
+	if CityPolitics.choosing(sim) and not CityPolitics.data(sim).has("ready"):
+		if str(CityPolitics.data(sim)["why"]) == "vote":
+			out.append(_tip("vote", 91, "vote", AMBER, "시장 선거까지 %d일" % CityPolitics.days_to_vote(sim), "예상 득표율 %d%% — 다음 임기 공약을 고르세요" % int(round(CityPolitics.forecast(sim))), "공약 고르기", {"goals": 4}))
+		else:
+			out.append(_tip("pledge", 56, "vote", GREEN, "시장 공약을 골라 주세요", "지키면 발전 점수와 표를 얻습니다", "공약 고르기", {"goals": 4}))
+	elif CityPolitics.active(sim):
+		var near := {}      # the pledge that is closest to being kept
+		for p in CityPolitics.data(sim)["pledges"]:
+			if not bool(p.get("kept", false)) and (near.is_empty() or CityPolitics.progress(sim, p) > CityPolitics.progress(sim, near)):
+				near = p
+		if not near.is_empty():
+			var left := CityPolitics.days_to_vote(sim)
+			out.append(_tip("keep", 59.0 if left < 14 else 44.0, "vote", BLUE, "공약: %s" % CityPolitics.text(near), "지금 %s · 선거까지 %d일" % [CityPolitics.amount(near["m"], CityPolitics.metric(sim, near["m"])), left], "공약 보기", {"goals": 4}))
+	if GrandProjects.busy(sim).is_empty():
+		var found := false
 		for t in GrandProjects.TYPES:
 			if GrandProjects.why_not(sim, t) == "" and int(st["treasury"]) >= int(CitySimulation.BUILDING_SPECS[t]["cost"]):
 				out.append(_tip("grand", 48, "crane", AMBER, "국책 사업을 시작할 수 있습니다", GrandProjects.name_of(t), "살펴보기", {"goals": 1}))
+				found = true
 				break
-	elif bool(GrandProjects.current(sim)["gp"]["wait"]):
+		if not found:
+			for b in sim.facilities():
+				if GrandProjects.is_grand(b["type"]) and GrandProjects.ext_why_not(sim, b) == "":
+					out.append(_tip("extend", 47, "crane", AMBER, "%s 증축할 수 있습니다" % Josa.on(GrandProjects.name_of(b["type"]), "을/를"), GrandProjects.EXT[b["type"]][GrandProjects.level(b)][0], "살펴보기", {"goals": 1, "grand": b["type"]}))
+					break
+	elif not GrandProjects.current(sim).is_empty() and bool(GrandProjects.current(sim)["gp"]["wait"]):
 		var g := GrandProjects.current(sim)
 		out.append(_tip("grand_wait", 68, "crane", RED, "%s 공사가 멈췄습니다" % GrandProjects.name_of(g["type"]), "예산 ₩%s이 필요합니다" % _n(GrandProjects.stage_cost(g)), "살펴보기", {"goals": 1}))
 	out.sort_custom(func(a, b): return float(a["sev"]) > float(b["sev"]))

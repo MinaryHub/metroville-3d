@@ -41,6 +41,7 @@ func setup(s: CitySimulation, r: CityRenderer, c: SkylinesCamera, a: GameAudio, 
 	audio = a
 	lite = phone
 	sim.grand_finished.connect(func(b): celebrate(b["pos"], 16.0, maxf(GrandModels.top_of(b["type"]) * 0.8, 70.0), Vector2(b["w"], b["d"]).length() * 0.6))
+	sim.vote_held.connect(func(rec): if rec["win"]: celebrate(_heart_of_town(), 12.0, 95.0, 70.0))
 	sim.rocket_launched.connect(launch)
 	sim.building_razed.connect(func(b): dust(b["pos"], maxf(float(b["w"]), float(b["d"])) * 1.15))
 	sim.building_removed.connect(func(bid): _launches = _launches.filter(func(l): return l["bid"] != bid or _drop_launch(l)))
@@ -67,6 +68,14 @@ func busy() -> bool:
 # Volume falls with the distance from the camera
 func _loud(at: Vector3) -> float:
 	return clampf(1.25 - cam.global_position.distance_to(at) / 2600.0, 0.0, 1.0)
+
+# Where the city would hold its party: among the tallest houses
+func _heart_of_town() -> Vector3:
+	var best := {}
+	for b in sim.buildings:
+		if b["status"] == "active" and b["zoned"] and (best.is_empty() or float(b["h"]) > float(best["h"])):
+			best = b
+	return best["pos"] if not best.is_empty() else Vector3(sim.state["event_pos"])
 
 # ---------------------------------------------------------------------------------------------------------------
 # Fireworks
@@ -293,7 +302,7 @@ func _update_texts(dt: float) -> void:
 func launch(b: Dictionary) -> void:
 	if sim.quiet or b.is_empty():
 		return
-	_launches.append({"bid": int(b["id"]), "t": -LAUNCH_WAIT, "node": null, "flame": null, "yaw": float(b["yaw"]), "pos": b["pos"], "acc": 0.0, "roar": false})
+	_launches.append({"bid": int(b["id"]), "t": -LAUNCH_WAIT, "node": null, "flame": null, "yaw": float(b["yaw"]), "pos": b["pos"], "acc": 0.0, "roar": false, "large": GrandProjects.level(b) >= 2})
 
 func _pad_of(l: Dictionary) -> Vector3:
 	return (l["pos"] as Vector3) + Basis(Vector3.UP, float(l["yaw"])) * (GrandModels.PAD + Vector3(0, 3.4, 0))
@@ -317,7 +326,7 @@ func _update_launches(dt: float) -> void:
 				puff(pad + Vector3(_rng.randf_range(-3, 3), _rng.randf_range(10, 34), _rng.randf_range(-3, 3)), Vector3(_rng.randf_range(2, 6), -2.0, _rng.randf_range(-1, 1)), 1.8, 1.0, 4.0, Color(0.96, 0.98, 1.0), 0.45)
 			continue
 		if l["node"] == null:
-			var r := GrandModels.rocket(renderer.B, lite)
+			var r := GrandModels.rocket(renderer.B, lite, bool(l["large"]))
 			add_child(r)
 			r.global_position = pad
 			l["node"] = r

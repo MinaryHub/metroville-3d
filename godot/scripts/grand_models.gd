@@ -44,6 +44,12 @@ static func mat(k: String) -> Material:
 			w.emission = Color(1.0, 0.72, 0.36)
 			w.emission_energy_multiplier = 0.1
 			m = w
+		"lounge":   # panorama windows: dark glass by day, a warm room behind it at night
+			var lo := BuildingBuilder.std_mat(Color(0.20, 0.30, 0.39), 0.12, 0.35)
+			lo.emission_enabled = true
+			lo.emission = Color(1.0, 0.74, 0.42)
+			lo.emission_energy_multiplier = 0.03
+			m = lo
 		"plasma":
 			var pl := BuildingBuilder.std_mat(Color(1.0, 0.55, 0.95), 0.3, 0.0)
 			pl.emission_enabled = true
@@ -56,6 +62,22 @@ static func mat(k: String) -> Material:
 			t.cull_mode = BaseMaterial3D.CULL_DISABLED
 			t.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 			m = t
+		"jet":      # fountains: pale by day, lit from below at night
+			var j := BuildingBuilder.std_mat(Color(0.86, 0.95, 1.0, 0.62), 0.2, 0.0)
+			j.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			j.emission_enabled = true
+			j.emission = Color(0.55, 0.80, 1.0)
+			j.emission_energy_multiplier = 0.0
+			m = j
+		"beam":     # searchlights: nothing by day
+			var b := StandardMaterial3D.new()
+			b.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			b.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			b.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+			b.cull_mode = BaseMaterial3D.CULL_DISABLED
+			b.disable_receive_shadows = true
+			b.albedo_color = Color(0.70, 0.84, 1.0, 0.0)
+			m = b
 		"led_wheel": m = _led(Color(0.05, 0.38, 1.0), Color(1.0, 0.08, 0.50), Color(1.0, 0.62, 0.10), 0.8, 0.0, 1.9)
 		"led_arena": m = _led(Color(0.30, 0.08, 1.0), Color(0.02, 0.60, 1.0), Color(1.0, 0.16, 0.60), 0.6, 0.0, 1.5)
 		"led_tower": m = _led(Color(0.08, 0.50, 1.0), Color(0.50, 0.16, 1.0), Color(1.0, 0.80, 0.50), 0.5, 1.0, 1.9)
@@ -91,7 +113,10 @@ const FLOOD := [["white", Color(0.55, 0.68, 1.0), 0.16], ["granite", Color(1.0, 
 static func set_night(n: float) -> void:
 	(mat("glass") as StandardMaterial3D).emission_energy_multiplier = 0.30 * n
 	(mat("warm") as StandardMaterial3D).emission_energy_multiplier = lerpf(0.05, 2.6, n)
+	(mat("lounge") as StandardMaterial3D).emission_energy_multiplier = lerpf(0.03, 0.85, n)
 	(mat("plasma") as StandardMaterial3D).emission_energy_multiplier = lerpf(1.3, 2.4, n)
+	(mat("jet") as StandardMaterial3D).emission_energy_multiplier = 1.1 * n
+	(mat("beam") as StandardMaterial3D).albedo_color.a = 0.075 * n
 	PalaceModel.set_night(n)
 	for e in FLOOD:      # floodlights: pale structures stand out softly after dark
 		var m := mat(e[0]) as StandardMaterial3D
@@ -185,15 +210,19 @@ static func build(B: BuildingBuilder, root: Node3D, b: Dictionary, lite: bool) -
 		k.done = lerpf(0.4, top + 1.0, clampf((p - 0.60) / 0.38, 0.0, 1.0)) if p > 0.60 else 0.35
 	B.spawn_box(root, Vector3(0, -3.0, 0), Vector3(w + 0.8, 6.5, d + 0.8), 0.0, B.mat_concrete)
 	match str(b["type"]):
-		"gp_wheel": _wheel(k, w, d, p)
+		"gp_wheel": _wheel(k, w, d, p, GrandProjects.level(b))
 		"gp_dome": _domes(k, w, d)
 		"gp_palace": PalaceModel.build(k, w, d)
-		"gp_arena": _arena(k, w, d)
+		"gp_arena": _arena(k, w, d, GrandProjects.level(b))
 		"gp_tower": _tower(k, w, d)
 		"gp_fusion": _fusion(k, w, d)
-		"gp_space": _space(k, w, d, p)
+		"gp_space": _space(k, w, d, p, GrandProjects.level(b))
 	if p < 1.0:
 		_site(k, w, d, p, top)
+		return
+	GrandExtras.build(k, b["type"], GrandProjects.level(b), w, d)
+	if b.has("gpx"):
+		GrandExtras.site(k, b["type"])
 
 # Fence, cranes, spoil heaps and machines around the work
 static func _site(k: Kit, w: float, d: float, p: float, top: float) -> void:
@@ -226,18 +255,23 @@ static func _site(k: Kit, w: float, d: float, p: float, top: float) -> void:
 		ch = 34.0
 		spots = [[-0.08, -0.03, 0.7], [0.08, 0.04, 3.9]]
 	for e in spots:
-		var m := Vector3(w * float(e[0]), foot, d * float(e[1]))
-		B.spawn_box(root, m + Vector3(0, ch * 0.5, 0), Vector3(1.8, ch, 1.8), 0.0, B.mat_crane)
-		var dir := Vector3(sin(float(e[2])), 0, cos(float(e[2])))
-		var tip := m + Vector3(0, ch, 0)
-		B.spawn_beam(root, tip - dir * 12.0, tip + dir * 38.0, 1.2, B.mat_crane)
-		B.spawn_box(root, tip + Vector3(0, 2.6, 0), Vector3(2.2, 5.0, 2.2), 0.0, B.mat_crane)
-		B.spawn_beam(root, tip + Vector3(0, 5.0, 0), tip + dir * 32.0, 0.25, B.mat_granite_dark)
-		B.spawn_box(root, tip - dir * 11.0 - Vector3(0, 1.0, 0), Vector3(3.0, 3.0, 3.0), 0.0, B.mat_concrete)
-		B.spawn_beam(root, tip + dir * 24.0, tip + dir * 24.0 - Vector3(0, ch * 0.4, 0), 0.12, B.mat_granite_dark)
-		B.spawn_box(root, tip + Vector3(0, 5.6, 0), Vector3(0.8, 0.8, 0.8), 0.0, B.mat_beacon_red)
+		crane(k, Vector3(w * float(e[0]), foot, d * float(e[1])), ch, float(e[2]))
 
-static func _tree(k: Kit, at: Vector3, s: float, pine: bool = false) -> void:
+# A tower crane standing at m, its arm turned to yaw
+static func crane(k: Kit, m: Vector3, ch: float, yaw: float) -> void:
+	var B := k.B
+	var root := k.root
+	B.spawn_box(root, m + Vector3(0, ch * 0.5, 0), Vector3(1.8, ch, 1.8), 0.0, B.mat_crane)
+	var dir := Vector3(sin(yaw), 0, cos(yaw))
+	var tip := m + Vector3(0, ch, 0)
+	B.spawn_beam(root, tip - dir * 12.0, tip + dir * 38.0, 1.2, B.mat_crane)
+	B.spawn_box(root, tip + Vector3(0, 2.6, 0), Vector3(2.2, 5.0, 2.2), 0.0, B.mat_crane)
+	B.spawn_beam(root, tip + Vector3(0, 5.0, 0), tip + dir * 32.0, 0.25, B.mat_granite_dark)
+	B.spawn_box(root, tip - dir * 11.0 - Vector3(0, 1.0, 0), Vector3(3.0, 3.0, 3.0), 0.0, B.mat_concrete)
+	B.spawn_beam(root, tip + dir * 24.0, tip + dir * 24.0 - Vector3(0, ch * 0.4, 0), 0.12, B.mat_granite_dark)
+	B.spawn_box(root, tip + Vector3(0, 5.6, 0), Vector3(0.8, 0.8, 0.8), 0.0, B.mat_beacon_red)
+
+static func tree(k: Kit, at: Vector3, s: float, pine: bool = false) -> void:
 	if at.y >= k.cut or k.done < 6.0:      # planted last
 		return
 	k.cyl(at, 0.20 * s, 0.30 * s, 2.2 * s, k.B.mat_trunk, 6)
@@ -259,7 +293,7 @@ static func _lamp(k: Kit, at: Vector3, h: float = 5.0) -> void:
 # ---------------------------------------------------------------------------
 # 대관람차
 # ---------------------------------------------------------------------------
-static func _wheel(k: Kit, w: float, d: float, p: float) -> void:
+static func _wheel(k: Kit, w: float, d: float, p: float, lv: int = 0) -> void:
 	var B := k.B
 	k.box(Vector3(0, 0.30, 0), Vector3(w, 0.16, d), B.mat_paving)
 	var hub := 54.0
@@ -285,7 +319,7 @@ static func _wheel(k: Kit, w: float, d: float, p: float) -> void:
 	axle.radial_segments = 16
 	k.add(axle, Vector3(0, hub, 0), mat("steel"), Vector3(PI * 0.5, 0, 0))
 	for i in range(5):
-		_tree(k, Vector3(-w * 0.44 + float(i) * w * 0.22, 0.35, -d * 0.42), 1.0 + 0.12 * float(i % 3))
+		tree(k, Vector3(-w * 0.44 + float(i) * w * 0.22, 0.35, -d * 0.42), 1.0 + 0.12 * float(i % 3))
 	for i in range(6):
 		_lamp(k, Vector3(-w * 0.45 + float(i) * w * 0.18, 0.35, d * 0.44))
 	B._sign_board(k.root, "강변 대관람차", Vector3(0, 8.6, 12.7), 15.0, B.mat_granite_dark, 120) if p >= 1.0 else null
@@ -315,6 +349,7 @@ static func _wheel(k: Kit, w: float, d: float, p: float) -> void:
 		if skin:
 			q.ball(e * (r + 2.4), 1.75, mat("warm") if i % 2 == 0 else mat("white"), 1.0)
 			q.box(e * (r + 2.4), Vector3(2.6, 0.9, 3.9), B.mat_car_glass, 0.0)
+	GrandExtras.wheel_rotor(q, r, lv)
 	B.batch(rotor)
 	rotor.set_meta("dyn", true)
 	rotor.set_meta("spin", 0.07)
@@ -335,7 +370,7 @@ static func _domes(k: Kit, w: float, d: float) -> void:
 	k.box(Vector3(-w * 0.27, 0.42, d * 0.42), Vector3(26, 0.10, 7.0), mat("water"))
 	k.box(Vector3(w * 0.27, 0.42, d * 0.42), Vector3(26, 0.10, 7.0), mat("water"))
 	for dome in [[Vector3(0, 0.3, -5.0), 28.0], [Vector3(-34.0, 0.3, 4.0), 18.0], [Vector3(33.0, 0.3, 2.0), 20.0]]:
-		_glass_dome(k, dome[0], dome[1], rng)
+		glass_dome(k, dome[0], dome[1], rng)
 	k.box(Vector3(-20.0, 3.0, 2.0), Vector3(10, 5.4, 5.0), mat("glass"))
 	k.box(Vector3(19.5, 3.0, 1.0), Vector3(9, 5.4, 5.0), mat("glass"))
 	k.box(Vector3(0, 3.2, 24.0), Vector3(16, 5.6, 7.0), B.mat_glass_emerald)
@@ -343,13 +378,13 @@ static func _domes(k: Kit, w: float, d: float) -> void:
 	for i in range(14 if not k.lite else 7):
 		var x := rng.randf_range(-0.47, 0.47) * w
 		var z := -d * 0.46 + rng.randf_range(0.0, 5.0) if i % 2 == 0 else d * 0.47 - rng.randf_range(0.0, 3.0)
-		_tree(k, Vector3(x, 0.3, z), rng.randf_range(0.9, 1.5), i % 3 == 0)
+		tree(k, Vector3(x, 0.3, z), rng.randf_range(0.9, 1.5), i % 3 == 0)
 	for i in range(16 if not k.lite else 8):
 		k.box(Vector3(-w * 0.44 + float(i) * w * 0.88 / 15.0, 0.7, d * 0.30), Vector3(3.6, 0.8, 1.6), mat("bloom") if i % 2 == 0 else mat("palm"))
 	for i in range(8):
 		_lamp(k, Vector3(-w * 0.44 + float(i) * w * 0.126, 0.3, d * 0.375), 4.2)
 
-static func _glass_dome(k: Kit, c: Vector3, r: float, rng: RandomNumberGenerator) -> void:
+static func glass_dome(k: Kit, c: Vector3, r: float, rng: RandomNumberGenerator) -> void:
 	var hgt := r * 1.02
 	k.cyl(c, r + 0.8, r + 1.2, 1.4, mat("granite"), 32)
 	# the frame: ribs and hoops
@@ -396,7 +431,7 @@ static func _glass_dome(k: Kit, c: Vector3, r: float, rng: RandomNumberGenerator
 					var b := TAU * float(j) / 5.0 + a
 					k.beam(at + Vector3(0, 5.0 * s, 0), at + Vector3(cos(b) * 2.6 * s, 4.3 * s, sin(b) * 2.6 * s), 0.5 * s, mat("palm"))
 			3: k.ball(at + Vector3(0, 0.9 * s, 0), 1.3 * s, mat("bloom"), 0.7)
-			_: _tree(k, at, s * 0.95, false)
+			_: tree(k, at, s * 0.95, false)
 	k.box(c + Vector3(0, 3.0, 0), Vector3(1.0, 0.5, 1.0), k.B.mat_lamp_glow)
 
 static func B_trunk(k: Kit) -> Material:
@@ -405,7 +440,7 @@ static func B_trunk(k: Kit) -> Material:
 # ---------------------------------------------------------------------------
 # 돔 아레나
 # ---------------------------------------------------------------------------
-static func _arena(k: Kit, w: float, d: float) -> void:
+static func _arena(k: Kit, w: float, d: float, lv: int = 0) -> void:
 	var B := k.B
 	k.box(Vector3(0, 0.30, 0), Vector3(w, 0.16, d), B.mat_paving)
 	var r := 44.0
@@ -450,8 +485,8 @@ static func _arena(k: Kit, w: float, d: float) -> void:
 	if k.done > 12.0:
 		B._sign_board(k.root, "한빛 돔 아레나", Vector3(0, 11.2, r + 13.0), 17.0, B.mat_granite_dark, 130)
 	for e in [[-1, -1], [1, -1], [-1, 1], [1, 1]]:
-		for j in range(3):
-			_tree(k, Vector3(float(e[0]) * (w * 0.46 - float(j) * 5.0), 0.35, float(e[1]) * (d * 0.47 - float(2 - j) * 3.4)), 1.2)
+		for j in range(3 if lv < 1 or e[1] < 0 else 0):      # (the stage takes the front corners)
+			tree(k, Vector3(float(e[0]) * (w * 0.46 - float(j) * 5.0), 0.35, float(e[1]) * (d * 0.47 - float(2 - j) * 3.4)), 1.2)
 		_lamp(k, Vector3(float(e[0]) * w * 0.38, 0.35, float(e[1]) * d * 0.40), 8.0)
 
 # ---------------------------------------------------------------------------
@@ -480,7 +515,7 @@ static func _tower(k: Kit, w: float, d: float) -> void:
 		k.box(Vector3(0, 13.7, 0), Vector3(54, 0.8, 54), mat("palm"))
 		for i in range(12 if not k.lite else 6):
 			var a := TAU * float(i) / float(12 if not k.lite else 6)
-			_tree(k, Vector3(cos(a) * 24.0, 14.0, sin(a) * 24.0), 0.8)
+			tree(k, Vector3(cos(a) * 24.0, 14.0, sin(a) * 24.0), 0.8)
 	k.box(Vector3(0, 8.0, 30.5), Vector3(20, 0.8, 8), mat("white"))
 	var y0 := 13.6
 	var y1 := 372.0
@@ -513,11 +548,21 @@ static func _tower(k: Kit, w: float, d: float) -> void:
 		return
 	# lookout and crown
 	k.cyl(Vector3(0, 340.0, 0), 13.5, 11.0, 5.0, mat("white"), 32)
-	k.cyl(Vector3(0, 345.0, 0), 14.2, 14.2, 5.0, B.mat_sky_lobby, 32)
+	panorama(k, 345.0, 14.2, 14.2, 5.0, 24)
 	k.cyl(Vector3(0, 350.0, 0), 10.0, 14.6, 4.0, mat("white"), 32)
 	k.cyl(Vector3(0, 372.0, 0), 6.6, 8.6, 14.0, mat("led_tower"), 16)
 	k.cyl(Vector3(0, 386.0, 0), 0.4, 2.4, 34.0, mat("steel"), 10)
 	k.box(Vector3(0, 420.4, 0), Vector3(1.2, 1.2, 1.2), B.mat_beacon_red)
+
+# A lookout: windows all round, r0 wide at the foot and r1 at the top, with posts between the panes
+static func panorama(k: Kit, y: float, r0: float, r1: float, h: float, panes: int) -> void:
+	var n := panes if not k.lite else panes / 2
+	k.cyl(Vector3(0, y, 0), r1, r0, h, mat("lounge"), panes)
+	for i in range(n):
+		var a := TAU * float(i) / float(n)
+		var e := Vector3(cos(a), 0, sin(a))
+		k.beam(e * (r0 + 0.1) + Vector3(0, y, 0), e * (r1 + 0.1) + Vector3(0, y + h, 0), 0.42, mat("dark"))
+	k.ring(Vector3(0, y + h * 0.36, 0), lerpf(r0, r1, 0.36) + 0.05, 0.26, mat("dark"), Vector3.ZERO, panes)
 
 # Twisting, tapering glass shaft (facade coordinates run on, so the floors line up)
 static func _loft(key: String, i0: int, i1: int, n: int, y0: float, y1: float) -> ArrayMesh:
@@ -603,7 +648,7 @@ static func _fusion(k: Kit, w: float, d: float) -> void:
 	k.add(Architecture.oval(30, 15, 0.0, 16.0, 28), Vector3(-34.0, 0.3, 37.0), B.mat_glass_blue, Vector3.ZERO, Vector3.ONE, 4.0)
 	k.box(Vector3(-34.0, 17.0, 37.0), Vector3(16, 1.0, 8), mat("palm"))
 	for i in range(8):
-		_tree(k, Vector3(-60.0 + float(i) * 7.0, 0.35, 45.5), 1.1)
+		tree(k, Vector3(-60.0 + float(i) * 7.0, 0.35, 45.5), 1.1)
 	for i in range(6):
 		_lamp(k, Vector3(-55.0 + float(i) * 22.0, 0.35, 41.0), 7.0)
 
@@ -612,7 +657,7 @@ static func _fusion(k: Kit, w: float, d: float) -> void:
 # ---------------------------------------------------------------------------
 const PAD := Vector3(42.0, 0.3, -18.0)     # where the rocket stands
 
-static func _space(k: Kit, w: float, d: float, p: float) -> void:
+static func _space(k: Kit, w: float, d: float, p: float, lv: int = 0) -> void:
 	var B := k.B
 	k.box(Vector3(0, 0.30, 0), Vector3(w, 0.16, d), B.mat_lawn)
 	# assembly hall
@@ -664,18 +709,18 @@ static func _space(k: Kit, w: float, d: float, p: float) -> void:
 		dish.rings = 5
 		k.add(dish, at + Vector3(0, float(e[2]) + 1.0, 0), mat("white"), Vector3(PI + 0.75, 0.4, 0))
 	for i in range(9):
-		_tree(k, Vector3(-68.0 + float(i) * 6.0, 0.35, 51.0), 1.2, i % 2 == 0)
+		tree(k, Vector3(-68.0 + float(i) * 6.0, 0.35, 51.0), 1.2, i % 2 == 0)
 	for i in range(7):
 		_lamp(k, Vector3(-60.0 + float(i) * 20.0, 0.35, 21.5), 7.0)
 	if p >= 1.0:
-		var rk := rocket(B, k.lite)
+		var rk := rocket(B, k.lite, lv >= 2)
 		rk.name = "Rocket"
 		rk.position = PAD + Vector3(0, 3.4, 0)
 		k.root.add_child(rk)
 		k.root.set_meta("rocket", rk)
 
 # The rocket (foot at the origin), one merged node of its own
-static func rocket(B: BuildingBuilder, lite: bool = false) -> Node3D:
+static func rocket(B: BuildingBuilder, lite: bool = false, large: bool = false) -> Node3D:
 	var r := Node3D.new()
 	var q := Kit.new()
 	q.B = B
@@ -694,6 +739,10 @@ static func rocket(B: BuildingBuilder, lite: bool = false) -> Node3D:
 		q.cyl(e * 4.3 + Vector3(0, 21.4, 0), 0.1, 1.35, 4.0, mat("dark"), 12)
 		q.cyl(e * 4.3, 0.8, 1.2, 1.6, mat("dark"), 12)
 	q.cyl(Vector3.ZERO, 1.6, 2.4, 2.2, mat("dark"), 16)
+	if large:
+		GrandExtras.rocket(q)
 	B.batch(r)
+	if large:
+		r.scale = Vector3(1.14, 1.14, 1.14)
 	r.set_meta("dyn", true)
 	return r

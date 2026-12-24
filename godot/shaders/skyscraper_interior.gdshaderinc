@@ -52,6 +52,9 @@ void fragment() {
 		// Flat roof: waterproofed concrete with stains and sheet seams, a pale parapet rim and its shade
 		bool green_roof = punched > 0.5 && fract(seed * 1.7) < 0.55;
 		vec3 base = green_roof ? vec3(0.20, 0.33, 0.24) : mix(vec3(0.36, 0.36, 0.35), fcol, 0.22);
+		if (lite) {
+			base = green_roof ? vec3(0.25, 0.44, 0.32) : vec3(0.53, 0.525, 0.51);      // (the roofs of the real models)
+		}
 		if (!lite) {
 			float blot = c_noise(v_world_pos.xz * 0.35 + seed) * 0.6 + c_noise(v_world_pos.xz * 1.9) * 0.4;
 			base *= 0.74 + 0.46 * blot;

@@ -16,33 +16,35 @@ const BRANCHES := [
 # id: [branch, step 0..4, cost, name, what it does, {effect: amount}]
 const NODES := {
 	"move1": ["move", 0, 1, "신호 연동", "도로 용량 +8%", {"road_cap": 0.08}],
-	"move2": ["move", 1, 1, "환승 할인", "대중교통 이용률 +4%p", {"transit": 0.04}],
-	"move3": ["move", 2, 2, "간선망 정비", "도로 용량 +10% · 도로 유지비 -10%", {"road_cap": 0.10, "road_up": -0.10}],
-	"move4": ["move", 3, 2, "역세권 고밀 개발", "역세권 건물이 더 높이 올라갑니다 (용적률 +15%p)", {"tod": 0.15}],
-	"move5": ["move", 4, 3, "자율주행 교통망", "도로 용량 +15% · 대중교통 이용률 +4%p", {"road_cap": 0.15, "transit": 0.04}],
+	"move2": ["move", 1, 2, "환승 할인", "대중교통 이용률 +4%p", {"transit": 0.04}],
+	"move3": ["move", 2, 3, "간선망 정비", "도로 용량 +10% · 도로 유지비 -10%", {"road_cap": 0.10, "road_up": -0.10}],
+	"move4": ["move", 3, 4, "역세권 고밀 개발", "역세권 건물이 더 높이 올라갑니다 (용적률 +15%p)", {"tod": 0.15}],
+	"move5": ["move", 4, 5, "자율주행 교통망", "도로 용량 +15% · 대중교통 이용률 +4%p", {"road_cap": 0.15, "transit": 0.04}],
 	"green1": ["green", 0, 1, "분리배출 문화", "쓰레기 발생 -12%", {"garbage": -0.12}],
-	"green2": ["green", 1, 1, "가로수 백만 그루", "초미세먼지 -3 · 행복도 +1%", {"pm": -3.0, "happy": 0.01}],
-	"green3": ["green", 2, 2, "신재생 확대", "풍력·태양광 발전량 +30%", {"clean": 0.30}],
-	"green4": ["green", 3, 2, "빗물 스펀지 도시", "홍수 수위 -35% · 상수도 공급 +10%", {"flood": -0.35, "water": 0.10}],
-	"green5": ["green", 4, 3, "탄소중립 도시", "초미세먼지 -6 · 쓰레기 -10% · 관광 수입 +10%", {"pm": -6.0, "garbage": -0.10, "tourism": 0.10}],
+	"green2": ["green", 1, 2, "가로수 백만 그루", "초미세먼지 -3 · 행복도 +1%", {"pm": -3.0, "happy": 0.01}],
+	"green3": ["green", 2, 3, "신재생 확대", "풍력·태양광 발전량 +30%", {"clean": 0.30}],
+	"green4": ["green", 3, 4, "빗물 스펀지 도시", "홍수 수위 -35% · 상수도 공급 +10%", {"flood": -0.35, "water": 0.10}],
+	"green5": ["green", 4, 5, "탄소중립 도시", "초미세먼지 -6 · 쓰레기 -10% · 관광 수입 +10%", {"pm": -6.0, "garbage": -0.10, "tourism": 0.10}],
 	"biz1": ["biz", 0, 1, "창업 지원 센터", "상업·업무 수요 +5%", {"dem_c": 0.05, "dem_o": 0.05}],
-	"biz2": ["biz", 1, 1, "행정 효율화", "행정비 -12%", {"admin": -0.12}],
-	"biz3": ["biz", 2, 2, "산업 클러스터", "산업 수요 +8% · 산업 세수 +10%", {"dem_i": 0.08, "tax_ind": 0.10}],
-	"biz4": ["biz", 3, 2, "금융 허브", "대출 상환 부담 -25% · 업무 세수 +12%", {"loan": -0.25, "tax_off": 0.12}],
-	"biz5": ["biz", 4, 3, "글로벌 본사 유치", "모든 세수 +6% · 업무 수요 +10%", {"tax": 0.06, "dem_o": 0.10}],
+	"biz2": ["biz", 1, 2, "행정 효율화", "행정비 -12%", {"admin": -0.12}],
+	"biz3": ["biz", 2, 3, "산업 클러스터", "산업 수요 +8% · 산업 세수 +10%", {"dem_i": 0.08, "tax_ind": 0.10}],
+	"biz4": ["biz", 3, 4, "금융 허브", "대출 상환 부담 -25% · 업무 세수 +12%", {"loan": -0.25, "tax_off": 0.12}],
+	"biz5": ["biz", 4, 5, "글로벌 본사 유치", "모든 세수 +6% · 업무 수요 +10%", {"tax": 0.06, "dem_o": 0.10}],
 	"life1": ["life", 0, 1, "찾아가는 복지", "행복도 +1.5%", {"happy": 0.015}],
-	"life2": ["life", 1, 1, "공공시설 표준화", "공공시설 유지비 -10%", {"svc_up": -0.10}],
-	"life3": ["life", 2, 2, "공공 보육", "출산율 +20% · 주거 수요 +5%", {"fert": 0.20, "dem_r": 0.05}],
-	"life4": ["life", 3, 2, "광역 출동 체계", "모든 공공 서비스 반경 +12%", {"reach": 0.12}],
-	"life5": ["life", 4, 3, "15분 도시", "행복도 +3% · 서비스 반경 +10%", {"happy": 0.03, "reach": 0.10}],
-	"culture1": ["culture", 0, 1, "거리 축제", "관광 수입 +15% · 상업 수요 +3%", {"tourism": 0.15, "dem_c": 0.03}],
-	"culture2": ["culture", 1, 1, "정원 도시", "행복도 +1% · 주거 수요 +3%", {"happy": 0.01, "dem_r": 0.03}],
-	"culture3": ["culture", 2, 2, "야간 경관 조명", "고층 건물에 경관 조명 · 관광 수입 +15% · 행복도 +1%", {"tourism": 0.15, "happy": 0.01, "glow": 1.0}],
-	"culture4": ["culture", 3, 2, "명문 학군", "학군 점수 +10% · 업무 수요 +4%", {"school": 0.10, "dem_o": 0.04}],
-	"culture5": ["culture", 4, 3, "세계 문화 도시", "관광 수입 +40% · 행복도 +2%", {"tourism": 0.40, "happy": 0.02}],
+	"life2": ["life", 1, 2, "공공시설 표준화", "공공시설 유지비 -10%", {"svc_up": -0.10}],
+	"life3": ["life", 2, 3, "공공 보육", "출산율 +20% · 주거 수요 +5%", {"fert": 0.20, "dem_r": 0.05}],
+	"life4": ["life", 3, 4, "광역 출동 체계", "모든 공공 서비스 반경 +12%", {"reach": 0.12}],
+	"life5": ["life", 4, 5, "15분 도시", "행복도 +3% · 서비스 반경 +10%", {"happy": 0.03, "reach": 0.10}],
+	"culture1": ["culture", 0, 1, "거리 축제", "관광 수입 +10% · 상업 수요 +3%", {"tourism": 0.10, "dem_c": 0.03}],
+	"culture2": ["culture", 1, 2, "정원 도시", "행복도 +1% · 주거 수요 +3%", {"happy": 0.01, "dem_r": 0.03}],
+	"culture3": ["culture", 2, 3, "야간 경관 조명", "고층 건물에 경관 조명 · 관광 수입 +10% · 행복도 +1%", {"tourism": 0.10, "happy": 0.01, "glow": 1.0}],
+	"culture4": ["culture", 3, 4, "명문 학군", "학군 점수 +10% · 업무 수요 +4%", {"school": 0.10, "dem_o": 0.04}],
+	"culture5": ["culture", 4, 5, "세계 문화 도시", "관광 수입 +20% · 행복도 +2%", {"tourism": 0.20, "happy": 0.02}],
 }
 
 const MILESTONE_PTS := 2
+# Running a plan costs money every day: ₩ per 1,000 citizens, by step
+const RUN_COST: Array[float] = [4.0, 7.0, 11.0, 17.0, 25.0]
 
 static func init_state(st: Dictionary) -> void:
 	st["growth"] = {"pts": 0, "earned": 0, "have": [], "ms": 0}
@@ -51,6 +53,17 @@ static func data(sim: CitySimulation) -> Dictionary:
 	if not sim.state.has("growth"):
 		init_state(sim.state)
 	return sim.state["growth"]
+
+# ₩ per day for one step in this city, and for everything adopted
+static func run_cost(sim: CitySimulation, id: String) -> int:
+	return int(round(RUN_COST[int(NODES[id][1])] * float(sim.state["population"]) / 1000.0))
+
+static func upkeep(sim: CitySimulation) -> int:
+	var k := 0.0
+	for id in data(sim)["have"]:
+		if NODES.has(id):
+			k += RUN_COST[int(NODES[id][1])]
+	return int(round(k * float(sim.state["population"]) / 1000.0))
 
 static func points(sim: CitySimulation) -> int:
 	return int(data(sim)["pts"])
@@ -115,6 +128,7 @@ static func refresh(sim: CitySimulation) -> void:
 			_add(p, NODES[id][5])
 	_add(p, GrandProjects.effects(sim))
 	_add(p, GameModes.effects(sim))
+	_add(p, CityPolitics.effects(sim))
 	sim.perks = p
 	sim._road_upkeep_sig = Vector2i(-1, -1)
 	sim._maps_dirty = true

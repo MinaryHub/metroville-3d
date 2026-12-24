@@ -109,6 +109,12 @@ static func definitions() -> Array:
 		{"plan": {"type": "string", "description": "계획 id (예: move1)"}}, ["plan"]))
 	defs.append(_fn("start_national_project", "국책 사업(도시마다 종류별 하나, 3단계 공사) 착공. 상태·조건은 get_city_status의 long_term.national_projects에 있습니다. 좌표 반경 400m 안에서 넓은 빈 땅을 찾습니다.",
 		_merge(_xy(), {"project": {"type": "string", "enum": GrandProjects.TYPES}}), ["project", "x", "y"]))
+	defs.append(_fn("extend_national_project", "완공한 국책 사업을 증축(사업마다 2단계, 자금과 발전 점수 사용). 비용·조건은 get_city_status의 long_term.national_projects에 있습니다.",
+		{"project": {"type": "string", "enum": GrandProjects.TYPES}}, ["project"]))
+	defs.append(_fn("choose_pledges", "시장 공약 고르기: get_city_status의 long_term.politics.offer에 있는 공약의 번호를 최대 3개까지. 지키면 발전 점수와 표를 얻고, 못 지키면 다음 선거에서 표를 잃습니다.",
+		{"numbers": {"type": "array", "items": {"type": "integer"}, "description": "공약 번호 (0부터)"}}, ["numbers"]))
+	defs.append(_fn("clean_factories", "공장 오염에 시달리는 집의 원인 공장을 찾아 저감장치를 답니다(가장 적은 비용으로 고름). budget을 주면 그 금액 안에서만 답니다.",
+		{"budget": {"type": "integer", "description": "쓸 수 있는 최대 금액 ₩ (생략하면 전부 해결)"}}, []))
 	defs.append(_fn("buy_land", "좌표가 속한 1km×1km 토지 구역을 매입 (소유 토지와 맞닿아야 함). 소유하지 않은 땅에는 아무것도 지을 수 없습니다.", _xy(), ["x", "y"]))
 	defs.append(_fn("bulldoze", "반경 안의 건물 또는 도로를 철거. 사용자가 철거를 원할 때만 사용하세요.",
 		_merge(_xy(), {"radius": {"type": "number", "description": "반경 m (10~200)"}, "target": {"type": "string", "enum": ["buildings", "roads"]}}), ["x", "y", "radius", "target"]))
@@ -182,6 +188,9 @@ static func describe(name: String, args: Dictionary) -> String:
 		"decide_issue": return "시정 현안 결정 (선택지 %d)" % (int(args.get("choice", 0)) + 1)
 		"adopt_growth_plan": return "발전 계획 채택: %s" % str(CityGrowth.NODES.get(str(args.get("plan", "")), ["", 0, 0, "?"])[3])
 		"start_national_project": return "국책 사업 착공: %s" % (GrandProjects.name_of(str(args["project"])) if GrandProjects.is_grand(str(args.get("project", ""))) else "?")
+		"extend_national_project": return "국책 사업 증축: %s" % (GrandProjects.name_of(str(args["project"])) if GrandProjects.is_grand(str(args.get("project", ""))) else "?")
+		"choose_pledges": return "시장 공약 %d개 선택" % (args["numbers"] as Array).size() if args.get("numbers") is Array else "시장 공약 선택"
+		"clean_factories": return "공장 저감장치 설치"
 		"set_policy": return "정책 %s: %s" % ["시행" if args.get("enabled", true) else "폐지", CitySimulation.POLICIES.get(str(args.get("policy", "")), {}).get("name", str(args.get("policy", "")))]
 		"buy_land": return "토지 매입" + at
 		"bulldoze": return "철거 (%s)%s" % ["건물" if str(args.get("target", "")) == "buildings" else "도로", at]
@@ -408,14 +417,76 @@ func _long_term() -> Dictionary:
 	for t in GrandProjects.TYPES:
 		var b := GrandProjects.site(sim, t)
 		var why := GrandProjects.why_not(sim, t)
-		gp[t] = "%s — %s" % [GrandProjects.name_of(t), ("완공" if not b.has("gp") else "공사 중 %d%%" % int(GrandProjects.progress(b) * 100.0)) if not b.is_empty()
+		gp[t] = "%s — %s" % [GrandProjects.name_of(t), (_ext_text(b) if not b.has("gp") else "공사 중 %d%%" % int(GrandProjects.progress(b) * 100.0)) if not b.is_empty()
 			else ("착공 가능 (₩%d, 총 ₩%d): %s" % [int(CitySimulation.BUILDING_SPECS[t]["cost"]), GrandProjects.total_cost(t), GrandProjects.DATA[t]["gain"]] if why == "" else why)]
 	var sc := CityAwards.scores(sim)
 	var marks := {}
 	for i in range(sc.size()):
 		marks[CityAwards.FIELDS[i]] = CityAwards.grade(float(sc[i]))
 	return {"growth_points": CityGrowth.points(sim), "plans_adopted": CityGrowth.data(sim)["have"], "plans_available": can, "national_projects": gp,
-		"report_card_now": marks, "national_rank_of_12": int(CityAwards.data(sim)["rank"]), "difficulty": GameModes.LEVELS[GameModes.level(sim)]["name"]}
+		"report_card_now": marks, "national_rank_of_12": int(CityAwards.data(sim)["rank"]), "difficulty": GameModes.LEVELS[GameModes.level(sim)]["name"], "politics": _politics()}
+
+func _ext_text(b: Dictionary) -> String:
+	var lv := GrandProjects.level(b)
+	if b.has("gpx"):
+		return "완공, 증축 %d단계 공사 중 %d%%" % [lv + 1, int(GrandProjects.ext_progress(b) * 100.0)]
+	if lv >= 2:
+		return "완공, 증축 2단계까지 마침"
+	var why := GrandProjects.ext_why_not(sim, b)
+	return "완공 (증축 %d단계). 다음 증축 '%s': ₩%d, 발전 점수 %d점%s" % [lv, GrandProjects.EXT[b["type"]][lv][0], GrandProjects.ext_cost(b["type"], lv), GrandProjects.EXT_POINTS[lv], "" if why == "" else " — " + why]
+
+func _politics() -> Dictionary:
+	if not CityPolitics.active(sim):
+		return {"elections": false}
+	var d := CityPolitics.data(sim)
+	if int(d["vote"]) == 0:
+		return {"elections": true, "note": "인구 %d명부터 공약을 고릅니다" % CityPolitics.FIRST_POP}
+	var out := {"elections": true, "days_to_election": CityPolitics.days_to_vote(sim), "vote_share_now": snappedf(CityPolitics.forecast(sim), 0.1), "rival": d["rival"], "shared_city_hall": bool(d["joint"])}
+	out["pledges"] = (d["pledges"] as Array).map(func(p): return "%s — %s" % [CityPolitics.text(p), "이행" if bool(p.get("kept", false)) else "진행 %d%%" % int(CityPolitics.progress(sim, p) * 100.0)])
+	if CityPolitics.choosing(sim):
+		var offer := {}
+		for i in range((d["offer"] as Array).size()):
+			offer[str(i)] = "%s (%s, 발전 점수 +%d)" % [CityPolitics.text(d["offer"][i]), CityPolitics.LV_NAMES[int(d["offer"][i]["lv"])], CityPolitics.LV_POINTS[int(d["offer"][i]["lv"])]]
+		out["offer"] = offer
+	return out
+
+func extend_national_project(args: Dictionary) -> Dictionary:
+	var t := str(args.get("project", ""))
+	if not GrandProjects.is_grand(t):
+		return {"ok": false, "error": "없는 국책 사업입니다. 가능: %s" % ", ".join(GrandProjects.TYPES)}
+	var b := GrandProjects.site(sim, t)
+	if b.is_empty():
+		return {"ok": false, "error": "%s: 아직 짓지 않았습니다" % GrandProjects.name_of(t)}
+	var e := GrandProjects.extend(sim, b)
+	if e != "":
+		return {"ok": false, "error": e}
+	_focus(b["pos"], 420.0)
+	return {"ok": true, "summary": "%s 증축 시작: %s (약 %d일)" % [GrandProjects.name_of(t), GrandProjects.EXT[t][GrandProjects.level(b)][0], int(ceil(GrandProjects.ext_days_left(b)))]}
+
+func choose_pledges(args: Dictionary) -> Dictionary:
+	if not CityPolitics.choosing(sim):
+		return {"ok": false, "error": "지금은 공약을 고르는 때가 아닙니다"}
+	var d := CityPolitics.data(sim)
+	d["pick"] = []
+	if args.get("numbers") is Array:
+		for n in args["numbers"]:
+			if (n is int or n is float) and not CityPolitics.picked(sim, int(n)):
+				CityPolitics.toggle(sim, int(n))
+	var names: Array = (d["pick"] as Array).map(func(i): return CityPolitics.text(d["offer"][int(i)]))
+	var e := CityPolitics.confirm(sim)
+	return {"ok": false, "error": e} if e != "" else {"ok": true, "summary": "공약: %s" % ", ".join(names)}
+
+func clean_factories(args: Dictionary) -> Dictionary:
+	var sick := CleanAir.homes(sim)
+	if sick.is_empty():
+		return {"ok": false, "error": "공장 오염에 시달리는 집이 없습니다"}
+	var plan := CleanAir.plan(sim, sick, int(_num(args, "budget", float(maxi(0, _money())))))
+	if (plan["fit"] as Array).is_empty():
+		return {"ok": false, "error": "저감장치로 해결할 수 있는 공장이 없거나 자금이 부족합니다"}
+	var e := CleanAir.fit(sim, plan["fit"])
+	if e != "":
+		return {"ok": false, "error": e}
+	return {"ok": true, "summary": "공장 %d곳에 저감장치 설치 (₩%d), 집 %d채 중 %d채 해결" % [(plan["fit"] as Array).size(), int(plan["cost"]), int(plan["of"]), int(plan["solved"])]}
 
 func adopt_growth_plan(args: Dictionary) -> Dictionary:
 	var id := str(args.get("plan", ""))

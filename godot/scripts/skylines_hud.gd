@@ -18,7 +18,8 @@ signal title_requested
 signal photo_requested
 signal demo_requested
 signal real_city_requested(id: String)
-signal quality_changed(level: int)
+signal quality_changed(level: int)          # -1: automatic (phones)
+signal perf_requested
 signal save_requested(slot: String)
 signal load_requested(slot: String)
 signal delete_save_requested(slot: String)
@@ -54,6 +55,7 @@ signal road_bulldoze_requested(sid: int)
 signal transit_line_focus_requested(pos: Vector3)
 signal transit_changed_ui
 signal relocate_building_requested(bid: int)
+signal cure_requested(bid: int)              # what is wrong with this building and what helps
 signal backup_file_export_requested
 signal backup_file_import_requested(path: String)
 signal backup_code_copy_requested
@@ -209,6 +211,7 @@ var _transit_list: VBoxContainer
 var _transit_ver_shown: int = -1
 var _insp_mode: String = ""     # "", "building", "vehicle", "road"
 var _insp_extra: Button
+var _insp_cure: Button
 var _insp_del: Button
 var _insp_reloc: Button
 var _insp_routes_on: bool = false
@@ -310,6 +313,8 @@ var _ms_progress: ProgressBar
 var _ms_label: Label
 var _menu_panel: PanelContainer
 var _quality_buttons: Array[Button] = []
+var _quality_auto: Button
+var _quality_note: Label
 var _slot_labels: Dictionary = {}
 var _btn_map: Button
 # Phone layout: a few large buttons and the key figures on top, everything else under "더보기" with its name
@@ -2282,7 +2287,7 @@ func _build_econ_panel() -> void:
 		_econ_labels[k[0]] = _econ_row(left, k[1])
 	right.add_child(_label("지출 (일)", 13, Color(1.0, 0.5, 0.48)))
 	for k in [["upkeep_roads", "도로 유지비"], ["upkeep_services", "공공시설·발전소·역 유지비"], ["upkeep_transit", "선로·버스 운영비"], ["upkeep_policy", "정책 비용"], ["upkeep_import", "상품 수입 비용"], ["upkeep_loans", "대출 상환"],
-			["upkeep_admin", "행정·복지비 (인구 비례)"], ["upkeep_contract", "소방·의료·치안 위탁비"], ["upkeep_aging", "노후 시설 수리비"], ["upkeep_extra", "협약 비용"]]:
+			["upkeep_admin", "행정·복지비 (인구 비례)"], ["upkeep_growth", "발전 계획 운영비"], ["upkeep_contract", "소방·의료·치안 위탁비"], ["upkeep_aging", "노후 시설 수리비"], ["upkeep_extra", "협약 비용"]]:
 		_econ_labels[k[0]] = _econ_row(right, k[1])
 	_econ_labels["daily_net"] = _econ_row(right, "순이익")
 
@@ -2475,8 +2480,8 @@ func _refresh_econ(s: Dictionary) -> void:
 		_refresh_budget()
 	for k in ["income_res", "income_com", "income_ind", "income_off", "income_transit", "income_tourism", "income_trade", "income_extra"]:
 		(_econ_labels[k] as Label).text = "+₩" + _fmt_num(int(s.get(k, 0)))
-	for k in ["upkeep_roads", "upkeep_services", "upkeep_transit", "upkeep_policy", "upkeep_import", "upkeep_loans", "upkeep_admin", "upkeep_contract", "upkeep_aging", "upkeep_extra"]:
-		(_econ_labels[k] as Label).text = "-₩" + _fmt_num(s[k])
+	for k in ["upkeep_roads", "upkeep_services", "upkeep_transit", "upkeep_policy", "upkeep_import", "upkeep_loans", "upkeep_admin", "upkeep_growth", "upkeep_contract", "upkeep_aging", "upkeep_extra"]:
+		(_econ_labels[k] as Label).text = "-₩" + _fmt_num(int(s.get(k, 0)))
 	var net: int = s["daily_net"]
 	var nl: Label = _econ_labels["daily_net"]
 	nl.text = ("+₩" if net >= 0 else "-₩") + _fmt_num(absi(net))
@@ -2907,10 +2912,19 @@ func _build_menu_panel() -> void:
 	b_row2.add_child(b_imp_c)
 
 	# --- Tab 2: 설정 · 조작 ---
-	tab_set.add_child(_label("그래픽 품질 (낮음: 대규모 도시 최적화 · 그림자 끄기)" if _touch_ui else "그래픽 품질 (최고: SDFGI 전역 조명)", 12, Color(0.70, 0.88, 1.0)))
+	tab_set.add_child(_label("그래픽 품질 (자동: 휴대폰 성능에 맞춰 조절)" if _touch_ui else "그래픽 품질 (최고: SDFGI 전역 조명)", 12, Color(0.70, 0.88, 1.0)))
 	var qh := HBoxContainer.new()
 	qh.add_theme_constant_override("separation", 4)
 	tab_set.add_child(qh)
+	if _touch_ui:
+		_quality_auto = Button.new()
+		_quality_auto.text = "자동"
+		_quality_auto.custom_minimum_size = Vector2(52, 30)
+		_quality_auto.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_quality_auto.focus_mode = Control.FOCUS_NONE
+		_style_btn(_quality_auto, BTN_BG)
+		_quality_auto.pressed.connect(func(): quality_changed.emit(-1))
+		qh.add_child(_quality_auto)
 	for qi in range(4):
 		var qb := Button.new()
 		qb.text = ["낮음", "중간", "높음", "최고"][qi]
@@ -2922,6 +2936,18 @@ func _build_menu_panel() -> void:
 		qb.pressed.connect(func(): quality_changed.emit(lv))
 		qh.add_child(qb)
 		_quality_buttons.append(qb)
+	if _touch_ui:
+		_quality_note = _label("", 11, TEXT_DIM)
+		_quality_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_quality_note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tab_set.add_child(_quality_note)
+	var pb := Button.new()
+	pb.text = "성능 측정 (약 15초)"
+	pb.custom_minimum_size = Vector2(0, 32)
+	pb.focus_mode = Control.FOCUS_NONE
+	_style_btn(pb, Color(0.10, 0.30, 0.48))
+	pb.pressed.connect(func(): perf_requested.emit())
+	tab_set.add_child(pb)
 	tab_set.add_child(_label("화면 UI 크기 (휴대폰은 화면 밀도에 맞춰 자동 확대)", 12, Color(0.70, 0.88, 1.0)))
 	var uh := HBoxContainer.new()
 	uh.add_theme_constant_override("separation", 4)
@@ -3061,9 +3087,15 @@ func refresh_save_slots() -> void:
 func set_map_active(on: bool) -> void:
 	_style_btn(_btn_map, ACCENT if on else BTN_BG)
 
-func set_quality_label(_name: String, q: int) -> void:
+func set_quality_label(_name: String, q: int, auto: bool = false) -> void:
 	for i in range(_quality_buttons.size()):
-		_style_btn(_quality_buttons[i], ACCENT if i == q else BTN_BG)
+		_style_btn(_quality_buttons[i], (Color(0.10, 0.30, 0.48) if auto else ACCENT) if i == q else BTN_BG)
+	if _quality_auto != null:
+		_style_btn(_quality_auto, ACCENT if auto else BTN_BG)
+
+func set_quality_note(text: String) -> void:
+	if _quality_note != null:
+		_quality_note.text = text
 
 func toast(text: String) -> void:
 	_on_notify(text, "milestone")
@@ -3852,6 +3884,13 @@ func _build_inspector() -> void:
 	_insp_stats.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_insp_stats.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	isc.add_child(_insp_stats)
+	_insp_cure = Button.new()
+	_insp_cure.custom_minimum_size = Vector2(0, 36)
+	_insp_cure.focus_mode = Control.FOCUS_NONE
+	_insp_cure.visible = false
+	_style_btn(_insp_cure, Color(0.46, 0.28, 0.07))
+	_insp_cure.pressed.connect(func(): ui_clicked.emit(); cure_requested.emit(_inspected_id))
+	vb.add_child(_insp_cure)
 	var act := HBoxContainer.new()
 	act.add_theme_constant_override("separation", 6)
 	vb.add_child(act)
@@ -4043,6 +4082,12 @@ func _refresh_inspector(b: Dictionary) -> void:
 	var probs: Array = b["problems"]
 	if probs.has("pollution"):
 		lines.append("[주의] 산업 오염 피해")
+	if b.get("filt", false):
+		lines.append("저감장치 가동 중 — 매연 %d%% 감소" % int((1.0 - CleanAir.FILTER) * 100.0))
+	var ill := CityAlerts.kind_of(b)
+	_insp_cure.visible = ill != ""
+	if ill != "":
+		_insp_cure.text = "%s — 원인과 해결 방법" % CityAlerts.KINDS[ill][0]
 	_insp_stats.text = "\n".join(lines)
 	_insp_extra.visible = true
 	_insp_extra.text = "경로 숨기기" if _insp_routes_on else "통행 경로"
@@ -4126,6 +4171,7 @@ func _refresh_vehicle_inspector(v: Dictionary) -> void:
 	_style_btn(_insp_extra, ACCENT if _insp_following else BTN_BG)
 	_insp_hist.visible = false
 	_insp_reloc.visible = false
+	_insp_cure.visible = false
 	_insp_del.visible = false
 
 func _refresh_citizen_inspector(p: Dictionary) -> void:
@@ -4154,6 +4200,7 @@ func _refresh_citizen_inspector(p: Dictionary) -> void:
 	_insp_cit_home_bid = int(info.get("home_bid", -1))
 	_insp_cit_dest_bid = int(info.get("dest_bid", -1))
 	_insp_hist.visible = _insp_cit_home_bid > 0
+	_insp_cure.visible = false
 	if _insp_hist.visible:
 		_insp_hist.text = "집 보기"
 		_insp_hist.tooltip_text = "이 시민의 거주지 건물로 카메라 이동"
@@ -4191,6 +4238,7 @@ func _refresh_road_inspector(seg: Dictionary, routes_info: Dictionary) -> void:
 	_style_btn(_insp_extra, BTN_BG)
 	_insp_hist.visible = false
 	_insp_reloc.visible = false
+	_insp_cure.visible = false
 	_insp_del.visible = not bool(seg.get("regional", false))
 
 # ---------------------------------------------------------------------------

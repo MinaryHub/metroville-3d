@@ -14,6 +14,9 @@ void vertex() {
 	// by moonlight lawns and hedges are as grey as the meadow next to them
 	float green = clamp((v_albedo.g - max(v_albedo.r, v_albedo.b) * 1.25) * 12.0, 0.0, 1.0);
 	v_albedo = mix(v_albedo, vec3(dot(v_albedo, vec3(0.30, 0.52, 0.18))) * vec3(0.84, 0.95, 1.10), 0.62 * city_night * green);
+	// by day a mown lawn is a little lighter than the meadow, not glaring
+	float grass = step(v_albedo.b, v_albedo.r) * clamp((v_albedo.g - v_albedo.r * 1.5) * 20.0, 0.0, 1.0) * smoothstep(0.08, 0.15, v_albedo.g);
+	v_albedo *= 1.0 - 0.45 * grass;
 	int a = int(COLOR.a * 255.0 + 0.5);
 	v_surface = vec2(float(a / 32) / 7.0, float(a % 32) / 31.0);
 }

@@ -1,10 +1,10 @@
 class_name GrandModels
 extends RefCounted
 
-# 국책 사업 모형: the seven national projects, at any stage of construction. Everything is drawn through a small kit that
-# knows how high the site has got: pieces above the cut are left out, pieces above the finished height are still bare
-# concrete and steel. BuildingBuilder merges the parts by material as for every other building; wheels and rockets stay
-# separate nodes so that they can move.
+# 국책 사업 모형: the seven national projects, at any stage of construction (the palace has a file of its own, PalaceModel).
+# Everything is drawn through a small kit that knows how high the site has got: pieces above the cut are left out, pieces
+# above the finished height are still bare concrete and steel. BuildingBuilder merges the parts by material as for every
+# other building; wheels and rockets stay separate nodes so that they can move.
 
 static var _mats := {}
 static var _roofs := {}
@@ -18,6 +18,7 @@ static func mat(k: String) -> Material:
 		"steel": m = BuildingBuilder.std_mat(Color(0.72, 0.76, 0.81), 0.32, 0.55)
 		"dark": m = BuildingBuilder.std_mat(Color(0.12, 0.14, 0.18), 0.45, 0.25)
 		"raw": m = BuildingBuilder.std_mat(Color(0.56, 0.55, 0.53), 0.92, 0.0)
+		"timber": m = BuildingBuilder.std_mat(Color(0.76, 0.61, 0.42), 0.88, 0.0)
 		"granite": m = BuildingBuilder.std_mat(Color(0.66, 0.64, 0.60), 0.90, 0.0)
 		"stone": m = BuildingBuilder.std_mat(Color(0.63, 0.61, 0.57), 0.92, 0.0)
 		"red": m = BuildingBuilder.std_mat(Color(0.52, 0.13, 0.10), 0.62, 0.0)
@@ -91,6 +92,7 @@ static func set_night(n: float) -> void:
 	(mat("glass") as StandardMaterial3D).emission_energy_multiplier = 0.30 * n
 	(mat("warm") as StandardMaterial3D).emission_energy_multiplier = lerpf(0.05, 2.6, n)
 	(mat("plasma") as StandardMaterial3D).emission_energy_multiplier = lerpf(1.3, 2.4, n)
+	PalaceModel.set_night(n)
 	for e in FLOOD:      # floodlights: pale structures stand out softly after dark
 		var m := mat(e[0]) as StandardMaterial3D
 		m.emission_enabled = n > 0.02
@@ -104,9 +106,11 @@ class Kit:
 	var cut := INF          # built up to this height
 	var done := INF         # finished up to this height
 	var lite := false
+	var raw := "raw"        # what the unfinished parts are made of
+	var ready := {}         # materials that arrive finished, such as dressed stone
 
 	func m(mt: Material, y: float) -> Material:
-		return mt if y <= done else GrandModels.mat("raw")
+		return mt if y <= done or ready.has(mt) else GrandModels.mat(raw)
 
 	func box(c: Vector3, s: Vector3, mt: Material, yaw: float = 0.0) -> void:
 		var y0 := c.y - s.y * 0.5
@@ -183,7 +187,7 @@ static func build(B: BuildingBuilder, root: Node3D, b: Dictionary, lite: bool) -
 	match str(b["type"]):
 		"gp_wheel": _wheel(k, w, d, p)
 		"gp_dome": _domes(k, w, d)
-		"gp_palace": _palace(k, w, d)
+		"gp_palace": PalaceModel.build(k, w, d)
 		"gp_arena": _arena(k, w, d)
 		"gp_tower": _tower(k, w, d)
 		"gp_fusion": _fusion(k, w, d)
@@ -397,181 +401,6 @@ static func _glass_dome(k: Kit, c: Vector3, r: float, rng: RandomNumberGenerator
 
 static func B_trunk(k: Kit) -> Material:
 	return k.B.mat_trunk
-
-# ---------------------------------------------------------------------------
-# 왕궁
-# ---------------------------------------------------------------------------
-# Curved hip roof: hollow slopes, corners that lift
-static func curved_roof(ln: float, dp: float, rise: float, ridge: float, lift: float) -> ArrayMesh:
-	var key := "%.1f|%.1f|%.1f|%.1f|%.1f" % [ln, dp, rise, ridge, lift]
-	if _roofs.has(key):
-		return _roofs[key]
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var nu := 14
-	var nv := 7
-	for side in range(4):
-		var grid: Array = []
-		for iu in range(nu + 1):
-			var u := float(iu) / float(nu) * 2.0 - 1.0
-			var col: Array = []
-			for iv in range(nv + 1):
-				var v := float(iv) / float(nv)
-				var up := lift * pow(absf(u), 3.0) * pow(1.0 - v, 2.0)
-				var e: Vector3
-				var t: Vector3
-				if side < 2:
-					var s := 1.0 if side == 0 else -1.0
-					e = Vector3(u * ln * 0.5 * s, 0, dp * 0.5 * s)
-					t = Vector3(u * ridge * 0.5 * s, rise, 0)
-				else:
-					var s := 1.0 if side == 2 else -1.0
-					e = Vector3(ln * 0.5 * s, 0, -u * dp * 0.5 * s)
-					t = Vector3(ridge * 0.5 * s, rise, 0)
-				var p := e.lerp(t, v)
-				p.y = rise * pow(v, 1.45) + up
-				var along: float = (u * 0.5 + 0.5) * (ln if side < 2 else dp)
-				col.append([p, Vector2(along / 0.62, v * 9.0)])
-			grid.append(col)
-		for iu in range(nu):
-			for iv in range(nv):
-				var a: Array = grid[iu][iv]
-				var b: Array = grid[iu + 1][iv]
-				var c: Array = grid[iu + 1][iv + 1]
-				var dd: Array = grid[iu][iv + 1]
-				for tri in [[a, c, b], [a, dd, c]]:
-					for x in tri:
-						st.set_smooth_group(side)
-						st.set_uv(x[1])
-						st.add_vertex(x[0])
-	st.generate_normals()
-	var am := st.commit()
-	_roofs[key] = am
-	return am
-
-static func _roof(k: Kit, c: Vector3, ln: float, dp: float, rise: float, ridge_share: float = 0.55) -> void:
-	if c.y >= k.cut:
-		return
-	var ridge := ln * ridge_share
-	k.box(c + Vector3(0, -0.35, 0), Vector3(ln * 0.90, 0.9, dp * 0.86), mat("teal"))      # painted eaves
-	k.box(c + Vector3(0, -0.95, 0), Vector3(ln * 0.84, 0.5, dp * 0.78), mat("red"))
-	k.add(curved_roof(ln, dp, rise, ridge, rise * 0.22), c, mat("tile"))
-	k.box(c + Vector3(0, rise + 0.25, 0), Vector3(ridge + 0.6, 0.9, 0.8), mat("dark"))      # ridge with its white plaster line
-	k.box(c + Vector3(0, rise + 0.72, 0), Vector3(ridge + 0.4, 0.14, 0.95), mat("cream"))
-	for s in [-1.0, 1.0]:
-		k.box(c + Vector3(s * (ridge * 0.5 + 0.2), rise + 1.0, 0), Vector3(0.9, 1.6, 0.9), mat("dark"))
-		if not k.lite:
-			for z in [-1.0, 1.0]:
-				k.beam(c + Vector3(s * ridge * 0.5, rise + 0.1, 0), c + Vector3(s * ln * 0.47, rise * 0.30, z * dp * 0.47), 0.42, mat("dark"))
-
-# A hall: stone plinth, red columns, painted walls, one or two tiers of roof
-static func _hall(k: Kit, c: Vector3, ln: float, dp: float, h: float, rise: float, tiers: int = 1, yaw90: bool = false) -> void:
-	var old := k.root
-	var g := Node3D.new()
-	k.root.add_child(g)
-	g.position = Vector3(c.x, 0, c.z)
-	if yaw90:
-		g.rotation.y = PI * 0.5
-	k.root = g
-	var y := c.y
-	k.box(Vector3(0, y + 0.5, 0), Vector3(ln + 3.0, 1.0, dp + 3.0), mat("granite"))
-	y += 1.0
-	k.box(Vector3(0, y + h * 0.5, 0), Vector3(ln - 1.2, h, dp - 1.2), mat("cream"))
-	var nx := maxi(3, int(ln / 4.2))
-	for i in range(nx + 1):
-		var x := -ln * 0.5 + ln * float(i) / float(nx)
-		for s in [-1.0, 1.0]:
-			k.cyl(Vector3(x, y, s * dp * 0.5), 0.42, 0.46, h, mat("red"), 8)
-			if i < nx:   # lattice doors, lit from inside at night
-				k.box(Vector3(x + ln * 0.5 / float(nx), y + h * 0.40, s * (dp * 0.5 - 0.55)), Vector3(ln / float(nx) * 0.72, h * 0.70, 0.16), mat("warm"))
-	y += h
-	if tiers == 1:
-		_roof(k, Vector3(0, y + 0.9, 0), ln * 1.26, dp * 1.42, rise)
-	else:
-		_roof(k, Vector3(0, y + 0.9, 0), ln * 1.26, dp * 1.42, rise * 0.62, 0.70)
-		var y2 := y + 0.9 + rise * 0.42
-		k.box(Vector3(0, y2 + h * 0.34, 0), Vector3(ln * 0.70, h * 0.68, dp * 0.66), mat("cream"))
-		k.box(Vector3(0, y2 + h * 0.36, 0), Vector3(ln * 0.71, h * 0.30, dp * 0.67), mat("warm"))
-		for i in range(6):
-			for s in [-1.0, 1.0]:
-				k.box(Vector3(ln * 0.70 * (float(i) / 5.0 - 0.5), y2 + h * 0.34, s * dp * 0.335), Vector3(0.6, h * 0.68, 0.6), mat("red"))
-		_roof(k, Vector3(0, y2 + h * 0.68 + 0.8, 0), ln * 1.0, dp * 1.16, rise)
-	k.root = old
-
-static func _palace(k: Kit, w: float, d: float) -> void:
-	var B := k.B
-	k.box(Vector3(0, 0.30, 0), Vector3(w, 0.16, d), B.mat_lawn)
-	var cz := 8.0
-	k.box(Vector3(0, 0.42, cz), Vector3(66, 0.12, 62), mat("granite"))                      # courtyard
-	k.box(Vector3(0, 0.55, cz + 14.0), Vector3(5.0, 0.18, 34.0), mat("stone"))              # the king's road
-	for i in range(6 if not k.lite else 3):
-		for s in [-1.0, 1.0]:
-			k.box(Vector3(s * 5.5, 1.1, cz + 4.0 + float(i) * 4.4), Vector3(0.7, 1.4, 0.5), mat("stone"))
-	# two terraces with balustrades, steps in front
-	for t in [[46.0, 34.0, 1.5], [39.0, 27.0, 3.0]]:
-		k.box(Vector3(0, float(t[2]) - 0.75 + 0.3, -9.0), Vector3(t[0], 1.6, t[1]), mat("granite"))
-		var n := 14 if not k.lite else 7
-		for i in range(n + 1):
-			for s in [-1.0, 1.0]:
-				k.box(Vector3(float(t[0]) * (float(i) / float(n) - 0.5), float(t[2]) + 0.9, -9.0 + s * float(t[1]) * 0.49), Vector3(0.34, 1.1, 0.34), mat("cream"))
-		for s in [-1.0, 1.0]:
-			k.box(Vector3(0, float(t[2]) + 1.25, -9.0 + s * float(t[1]) * 0.49), Vector3(t[0], 0.16, 0.2), mat("cream"))
-			k.box(Vector3(s * float(t[0]) * 0.495, float(t[2]) + 1.25, -9.0), Vector3(0.2, 0.16, t[1]), mat("cream"))
-	for i in range(5):
-		k.box(Vector3(0, 0.6 + 0.55 * float(i), 11.4 - float(i) * 1.1), Vector3(9.0, 0.6, 1.6), mat("stone"))
-	_hall(k, Vector3(0, 3.2, -9.0), 30.0, 19.0, 5.6, 7.4, 2)
-	# corridors round the court
-	for s in [-1.0, 1.0]:
-		_corridor(k, Vector3(s * 35.0, 0.3, cz), 64.0, true)
-		_corridor(k, Vector3(s * 23.0, 0.3, cz + 31.0), 25.0, false)
-	_corridor(k, Vector3(0, 0.3, cz - 32.0), 70.0, false)
-	_hall(k, Vector3(0, 0.3, cz + 31.0), 15.0, 9.0, 4.6, 4.6)                                  # inner gate
-	# main gate: a stone base with three arches under a two-tiered pavilion
-	var gz := d * 0.5 - 6.0
-	k.box(Vector3(0, 3.6, gz), Vector3(28, 6.6, 9.0), mat("stone"))
-	k.box(Vector3(0, 7.1, gz), Vector3(29, 0.6, 10.0), mat("granite"))
-	for x in [-8.0, 0.0, 8.0]:
-		var ah := 5.0 if x == 0.0 else 4.2
-		k.box(Vector3(x, 0.4 + ah * 0.5, gz), Vector3(3.6, ah, 9.3), mat("dark"))
-	_hall(k, Vector3(0, 7.2, gz), 20.0, 6.4, 3.4, 4.6, 2)
-	# walls with a tiled coping
-	for s in [-1.0, 1.0]:
-		var ln := (w - 32.0) * 0.5
-		k.box(Vector3(s * (14.0 + ln * 0.5), 2.0, gz), Vector3(ln, 3.4, 1.0), mat("stone"))
-		k.box(Vector3(s * (14.0 + ln * 0.5), 3.9, gz), Vector3(ln, 0.5, 1.8), mat("dark"))
-		k.box(Vector3(s * (w * 0.5 - 1.2), 2.0, -1.0), Vector3(1.0, 3.4, d - 10.0), mat("stone"))
-		k.box(Vector3(s * (w * 0.5 - 1.2), 3.9, -1.0), Vector3(1.8, 0.5, d - 10.0), mat("dark"))
-	k.box(Vector3(0, 2.0, -d * 0.5 + 1.2), Vector3(w - 2.0, 3.4, 1.0), mat("stone"))
-	k.box(Vector3(0, 3.9, -d * 0.5 + 1.2), Vector3(w - 2.0, 0.5, 1.8), mat("dark"))
-	# living quarters behind, the banquet pavilion on its pond
-	_hall(k, Vector3(-14.0, 0.3, -36.0), 18.0, 8.0, 3.6, 4.2)
-	_hall(k, Vector3(14.0, 0.3, -36.0), 18.0, 8.0, 3.6, 4.2)
-	k.box(Vector3(-47.0, 0.42, -4.0), Vector3(17.0, 0.12, 34.0), mat("water"))
-	for sx in [-1.0, 1.0]:
-		for i in range(4):
-			k.box(Vector3(-47.0 + sx * 3.8, 1.6, -11.0 + float(i) * 3.6), Vector3(0.7, 2.6, 0.7), mat("granite"))
-	_hall(k, Vector3(-47.0, 2.4, -5.6), 14.0, 9.0, 3.6, 5.0, 1, true)
-	_hall(k, Vector3(47.0, 0.3, -16.0), 14.0, 8.0, 3.4, 4.0, 1, true)
-	for e in [[46, 14, 1.4], [51, 24, 1.1], [44, 30, 1.3], [-46, 24, 1.2], [-51, 33, 1.4], [-30, -42, 1.5], [30, -43, 1.3], [0, -43, 1.2], [50, -36, 1.5], [-50, -36, 1.6]]:
-		_tree(k, Vector3(e[0], 0.35, e[1]), e[2], true)
-	for i in range(5):
-		for s in [-1.0, 1.0]:
-			_lamp(k, Vector3(s * 9.0, 0.45, cz + 2.0 + float(i) * 6.0), 2.4)
-
-static func _corridor(k: Kit, c: Vector3, ln: float, along_z: bool) -> void:
-	var s := Vector3(4.4, 1, ln) if along_z else Vector3(ln, 1, 4.4)
-	k.box(c + Vector3(0, 0.4, 0), Vector3(s.x + 1.0, 0.8, s.z + 1.0), mat("granite"))
-	k.box(c + Vector3(0, 2.4, 0), Vector3(s.x * 0.5 if along_z else s.x, 3.2, s.z if along_z else s.z * 0.5), mat("cream"))
-	var n := int(ln / (3.6 if not k.lite else 7.0))
-	for i in range(n + 1):
-		var t := ln * (float(i) / float(n) - 0.5)
-		for q in [-1.9, 1.9]:
-			k.box(c + (Vector3(q, 2.4, t) if along_z else Vector3(t, 2.4, q)), Vector3(0.42, 3.2, 0.42), mat("red"))
-	k.box(c + Vector3(0, 4.2, 0), Vector3(s.x + 0.4, 0.5, s.z + 0.2), mat("teal"))
-	if c.y + 4.4 >= k.cut:
-		return
-	k.add(curved_roof(ln + 1.6, 7.4, 2.3, ln + 0.6, 0.0), c + Vector3(0, 4.4, 0), mat("tile"), Vector3(0, PI * 0.5 if along_z else 0.0, 0))
-	k.box(c + Vector3(0, 6.8, 0), Vector3(0.6 if along_z else ln + 0.8, 0.5, ln + 0.8 if along_z else 0.6), mat("dark"))
 
 # ---------------------------------------------------------------------------
 # 돔 아레나

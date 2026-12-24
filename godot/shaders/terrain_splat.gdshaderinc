@@ -57,7 +57,6 @@ float grid_h(ivec2 g) {
 	return texelFetch(height_tex, clamp(g, ivec2(0), ivec2(grid_n - 1)), 0).r;
 }
 
-#ifndef LITE_GFX
 // The height grid rounded off (quadratic B-spline), with its slope: the bank line follows a curve instead of the
 // 16 m triangles, and height / slope gives the distance to the water
 vec3 smooth_h(vec2 xz) {
@@ -77,7 +76,6 @@ vec3 smooth_h(vec2 xz) {
 	}
 	return s;
 }
-#endif
 
 void vertex() {
 	if (use_heightmap) {
@@ -89,10 +87,8 @@ void vertex() {
 		float hd = grid_h(gi - ivec2(0, 1));
 		float hu = grid_h(gi + ivec2(0, 1));
 		float skirt = VERTEX.y < -0.5 ? 30.0 : 0.0;
-#ifndef LITE_GFX
 		// sink the bank a little so that no corner of the mesh sticks out of the water inside the rounded shore line
 		if (abs(hc - water_level) < 6.0) hc -= 1.5 * (1.0 - smoothstep(water_level - 0.6, water_level + 2.0, smooth_h(wp0.xz).x));
-#endif
 		VERTEX.y = hc - skirt - MODEL_MATRIX[3].y;
 		NORMAL = normalize(vec3(hl - hr, 2.0 * grid_step, hd - hu));
 	}
@@ -233,12 +229,15 @@ void fragment() {
 
 	// Beaches & damp shoreline: a strip of even width along the water, however flat or steep the bank
 	float bank = (h - water_level) * 5.0;      // metres to the water's edge
-#ifndef LITE_GFX
-	if (use_heightmap && abs(h - water_level) < 14.0) {
-		vec3 sh = smooth_h(xz);
-		bank = mix((sh.x - water_level) / max(length(sh.yz), 0.025), 200.0, smoothstep(9.0, 14.0, abs(h - water_level)));
-	}
+#ifdef LITE_GFX
+	const float BANK_H = 5.0;       // phones look closely at the edge of the water only
+#else
+	const float BANK_H = 14.0;
 #endif
+	if (use_heightmap && abs(h - water_level) < BANK_H) {
+		vec3 sh = smooth_h(xz);
+		bank = mix((sh.x - water_level) / max(length(sh.yz), 0.025), 200.0, smoothstep(BANK_H * 0.65, BANK_H, abs(h - water_level)));
+	}
 	float reed = (mid - 0.5) * 7.0 + (micro - 0.5) * 3.0;
 	float sand_mask = 1.0 - smoothstep(3.5, 7.0, bank + reed);
 	col = mix(col, sand_col * (0.62 + 0.18 * micro + 0.10 * mid), sand_mask * 0.92);
@@ -263,6 +262,8 @@ void fragment() {
 			+ vec3(0.0, rx.y, rx.x) * bw.x * 1.4 + vec3(ry.x, 0.0, ry.y) * bw.y * 1.4 + vec3(rz.x, rz.y, 0.0) * bw.z * 1.4);
 		vec3 grass_n = normalize(mix(v_world_norm, vec3(0.0, 1.0, 0.0), sand_mask * 0.5) + vec3(gslope.x, 0.0, gslope.y));
 		wn = normalize(mix(grass_n, rock_n, rock_mask));
+		// where the sunlight only grazes the ground, the full relief would break up into hard blotches of shade
+		wn = normalize(mix(v_world_norm, wn, mix(0.3, 1.0, smoothstep(0.03, 0.40, abs(dot(v_world_norm, sun_dir))))));
 		// Albedo micro-variation from the engine detail texture (breaks up tiling noise)
 		float gd = texture(ground_detail, xz * 0.013).r;
 		float gd2 = texture(ground_detail, xz * 0.11).r;

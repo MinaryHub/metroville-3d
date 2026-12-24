@@ -51,6 +51,7 @@ var _boats: Array = []
 var _anim_t: float = 0.0
 # Real dynamic street lighting: a pool of OmniLights assigned to the lamps nearest the camera focus
 var _lamp_pos: PackedVector3Array = PackedVector3Array()
+var _lamp_dir: PackedVector2Array = PackedVector2Array()   # towards the middle of the road, for the shape of the light
 var _lamp_lights: Array[OmniLight3D] = []
 var _night: float = 0.0
 var _lamp_timer: float = 0.0
@@ -79,7 +80,11 @@ var _paint_mat: StandardMaterial3D   # road paint inside junctions (guide lines)
 # passes cost one draw per cell instead of one per building surface (the shadow pass was ~3/4 of all draws).
 const SHADOW_CHUNK := 192.0
 var bshadow_root: Node3D
-var shadow_proxies: bool = true
+var shadow_proxies: bool = true:
+	set(v):
+		shadow_proxies = v
+		if B != null:
+			B.shadow_soup = v
 var _shadow_chunks: Dictionary = {}    # Vector2i -> MeshInstance3D
 var _shadow_members: Dictionary = {}   # Vector2i -> {bid: true}
 var _shadow_of: Dictionary = {}        # bid -> Vector2i
@@ -91,7 +96,7 @@ var _rotors: Dictionary = {}     # bid -> Node3D
 var _icon_tex: Dictionary = {}
 var _road_mesh_entries: Array[Dictionary] = []
 var _overlay_mats: Dictionary = {}
-var _hover_mat: StandardMaterial3D
+var _hover_mat: ShaderMaterial
 var _look_mat: ShaderMaterial
 var _hover_target: GeometryInstance3D
 var _chunk_iv_mmi: MultiMeshInstance3D
@@ -134,6 +139,7 @@ const CHERRY_PALETTE := [
 ]
 
 func _ready() -> void:
+	PlainPaint.on = RenderingServer.get_rendering_device() == null
 	B = BuildingBuilder.new()
 	roads_root = Node3D.new(); roads_root.name = "RoadsRoot"; add_child(roads_root)
 	buildings_root = Node3D.new(); buildings_root.name = "BuildingsRoot"; add_child(buildings_root)
@@ -204,14 +210,9 @@ func _ready() -> void:
 	marquee_border.visible = false
 	add_child(marquee_border)
 
-	_hover_mat = StandardMaterial3D.new()
-	_hover_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_hover_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_hover_mat.albedo_color = Color(1.0, 0.25, 0.2, 0.45)
-	_look_mat = ShaderMaterial.new()      # looking at something is not demolishing it: a soft blue rim
-	var ls := Shader.new()
-	ls.code = "shader_type spatial;\nrender_mode unshaded, blend_add, depth_draw_never, shadows_disabled, fog_disabled;\nvoid fragment() {\n\tfloat rim = 1.0 - clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0);\n\tALBEDO = vec3(0.16, 0.42, 0.62) * (0.16 + 0.62 * rim * rim) * (0.86 + 0.14 * sin(TIME * 4.0));\n}\n"
-	_look_mat.shader = ls
+	_hover_mat = _veil("unshaded", "ALBEDO = tint.rgb; ALPHA = tint.a;", Color(1.0, 0.25, 0.2, 0.45))
+	_look_mat = _veil("unshaded, blend_add, depth_draw_never, shadows_disabled, fog_disabled",      # looking at something is not demolishing it: a soft blue rim
+		"float rim = 1.0 - clamp(abs(dot(NORMAL, VIEW)), 0.0, 1.0); ALBEDO = vec3(0.16, 0.42, 0.62) * (0.16 + 0.62 * rim * rim) * (0.86 + 0.14 * sin(TIME * 4.0));", Color.WHITE)
 
 	zone_mmi = MultiMeshInstance3D.new()
 	zone_mmi.name = "ZoneCells"
@@ -319,8 +320,10 @@ func _collect_lamps(delta: float) -> void:
 	_lamps_dirty = false
 	_lamps_wait = 1.0
 	_lamp_pos = PackedVector3Array()
+	_lamp_dir = PackedVector2Array()
 	for lp in _chunk_lamps.values():
-		_lamp_pos.append_array(lp)
+		_lamp_pos.append_array(lp[0])
+		_lamp_dir.append_array(lp[1])
 	_pool_dirty = true
 
 func _update_street_lights(delta: float) -> void:
@@ -1175,10 +1178,8 @@ func _rebuild_utility_meshes(sim: CitySimulation) -> void:
 	var u_dirs: Array = []
 	var u_tip_groups: Array = []
 	var u_risers: Array = []   # [tower index, direction toward the line end]
-	var saddle_st := SurfaceTool.new()
-	saddle_st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var pipe_st := SurfaceTool.new()
-	pipe_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var pipes := BoxTiles.new(2048.0, 4500.0)      # with their saddles and the riser poles
+	var wires := BoxTiles.new(2048.0, BoxTiles.THIN)
 	for l in sim.util.lines:
 		_util_paths.append([Vector2(l["a"].x, l["a"].z), Vector2(l["b"].x, l["b"].z)])
 		var a: Vector3 = l["a"]
@@ -1238,18 +1239,16 @@ func _rebuild_utility_meshes(sim: CitySimulation) -> void:
 					continue
 				var gy := TerrainField.sample_height(p2.x, p2.y)
 				var cur := Vector3(p2.x, gy + 1.4, p2.y)
-				_st_cuboid(saddle_st, Vector3(p2.x, gy + 0.45, p2.y), Vector3(1.6, 0.9, 0.7), atan2(dir.x, dir.z))
+				pipes.cuboid(B.mat_concrete, Vector3(p2.x, gy + 0.45, p2.y), Vector3(1.6, 0.9, 0.7), atan2(dir.x, dir.z))
 				if last != Vector3.INF:
-					_st_beam(pipe_st, last, cur, 1.1)
+					pipes.beam(B.mat_bridge_steel, last, cur, 1.1)
 				last = cur
 	if not u_bases.is_empty():
 		var tips := _place_towers(_util_root, u_bases, u_dirs, 30.0)
-		var wst := SurfaceTool.new()
-		wst.begin(Mesh.PRIMITIVE_TRIANGLES)
 		var idx := 0
 		for cnt in u_tip_groups:
 			for i in range(1, int(cnt)):
-				_string_wires_st(wst, tips[idx + i - 1], tips[idx + i], 4.0, 0.16)
+				wires.string_wires(B.mat_granite_dark, tips[idx + i - 1], tips[idx + i], 4.0, 0.16)
 			idx += int(cnt)
 		for rs in u_risers:
 			var ti: int = rs[0]
@@ -1260,22 +1259,15 @@ func _rebuild_utility_meshes(sim: CitySimulation) -> void:
 				rp = Vector2(tow.x, tow.z) + Vector2(-to.y, to.x) * 9.0
 			var gy := TerrainField.sample_height(rp.x, rp.y)
 			var top := Vector3(rp.x, gy + 12.0, rp.y)
-			_st_beam(saddle_st, Vector3(rp.x, gy, rp.y), top, 0.45)          # riser pole
-			_st_cuboid(saddle_st, Vector3(rp.x, gy + 0.6, rp.y) + Vector3(to.x, 0, to.y) * 1.2, Vector3(1.4, 1.2, 0.9), atan2(to.x, to.y))   # cable box
-			_st_beam(saddle_st, top + Vector3(-1.2, 0, 0), top + Vector3(1.2, 0, 0), 0.25)
+			pipes.beam(B.mat_concrete, Vector3(rp.x, gy, rp.y), top, 0.45)          # riser pole
+			pipes.cuboid(B.mat_concrete, Vector3(rp.x, gy + 0.6, rp.y) + Vector3(to.x, 0, to.y) * 1.2, Vector3(1.4, 1.2, 0.9), atan2(to.x, to.y))   # cable box
+			pipes.beam(B.mat_concrete, top + Vector3(-1.2, 0, 0), top + Vector3(1.2, 0, 0), 0.25)
 			for k in range(mini(3, (tips[ti] as Array).size())):
 				var tip: Vector3 = tips[ti][k * 2 + 1] if (tips[ti] as Array).size() > k * 2 + 1 else tips[ti][k]
 				var end := top + Vector3(float(k - 1) * 1.0, 0, 0)
-				var last := tip
-				for s in range(1, 5):
-					var u := float(s) / 4.0
-					var cur := tip.lerp(end, u)
-					cur.y -= 1.2 * u * (1.0 - u)
-					_st_beam(wst, last, cur, 0.14)
-					last = cur
-		_commit_st(_util_root, wst, B.mat_granite_dark, "Wires")
-	_commit_st(_util_root, saddle_st, B.mat_concrete, "PipeSaddles")
-	_commit_st(_util_root, pipe_st, B.mat_bridge_steel, "Pipes")
+				wires.hang(B.mat_granite_dark, tip, end, 1.2, 0.14, 4)
+	wires.commit(_util_root, "Wires", false)
+	pipes.commit(_util_root, "Pipes")
 
 # Intuitive visual feedback on power lines:
 # - Live/energized (송전 중): electric cyan-gold glowing flow line + gliding energy pulses + cyan endpoint caps
@@ -1339,11 +1331,13 @@ func refresh_utility_status(sim: CitySimulation) -> void:
 		for end_i in range(2):
 			var ep := a_top if end_i == 0 else b_top
 			var linked: bool = bool(pst.get("a_linked", false)) if end_i == 0 else bool(pst.get("b_linked", false))
+			if linked and state_s == "live" and not is_pow_view and B.mobile_simple:
+				continue       # (a dot half a metre wide: nobody sees it on a phone)
 			var live_cap := Color(0.04, 0.74, 1.0, 0.98) if is_pow_view else Color(0.25, 0.98, 1.0, 0.95)
 			var b_col := live_cap if (state_s == "live" and linked) else (Color(1.0, 0.74, 0.12, 0.96) if (state_s == "partial" and linked) else Color(1.0, 0.20, 0.16, 0.98))
 			var br := (2.6 if is_pow_view else 1.8) if (not linked or state_s == "dead") else (1.8 if is_pow_view else 0.55)
 			var bp := ep + Vector3(0.0, 1.4, 0.0)
-			(beacons[1 if state_s == "dead" or not linked else 0] as PackedFloat32Array).append_array(
+			beacons[1 if state_s == "dead" or not linked else 0].append_array(   # (no cast: it would fill a copy)
 				[br, 0.0, 0.0, bp.x, 0.0, br, 0.0, bp.y, 0.0, 0.0, br, bp.z, b_col.r, b_col.g, b_col.b, b_col.a])
 		# Animated electricity pulse orbs along live lines
 		if state_s == "live":
@@ -1411,8 +1405,8 @@ func _add_power_beacons(buf: PackedFloat32Array, blink: bool) -> void:
 	var sph := SphereMesh.new()
 	sph.radius = 1.0
 	sph.height = 2.0
-	sph.radial_segments = 16
-	sph.rings = 8
+	sph.radial_segments = 8 if B.mobile_simple else 12
+	sph.rings = 4 if B.mobile_simple else 6
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
@@ -2147,15 +2141,24 @@ static func _ramp(t: float) -> Color:
 		return Color(0.92, 0.22, 0.18).lerp(Color(0.98, 0.84, 0.20), t * 2.0)
 	return Color(0.98, 0.84, 0.20).lerp(Color(0.22, 0.82, 0.30), (t - 0.5) * 2.0)
 
-func _overlay_mat(col: Color) -> StandardMaterial3D:
+func _overlay_mat(col: Color) -> ShaderMaterial:
 	var key := col.to_html(false)
-	if _overlay_mats.has(key):
-		return _overlay_mats[key]
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(col.r, col.g, col.b, 0.86)
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.roughness = 0.9
-	_overlay_mats[key] = m
+	if not _overlay_mats.has(key):
+		_overlay_mats[key] = _veil("blend_mix", "ALBEDO = tint.rgb; ALPHA = tint.a; ROUGHNESS = 0.9;", Color(col.r, col.g, col.b, 0.86))
+	return _overlay_mats[key]
+
+# Something drawn over a whole building: the blue of a look, the red of the wrecking ball, the tints of the info views.
+# Leaf cards (UV2.x < 0, DetailMeshes.crown) are left out: a cover would fill their empty corners as well.
+static var _veils: Dictionary = {}
+
+static func _veil(modes: String, code: String, tint: Color) -> ShaderMaterial:
+	if not _veils.has(code):
+		var s := Shader.new()
+		s.code = "shader_type spatial;\nrender_mode %s;\nuniform vec4 tint : source_color;\nvoid vertex() {\n\tif (UV2.x < 0.0) VERTEX = vec3(0.0);\n}\nvoid fragment() {\n\t%s\n}\n" % [modes, code]
+		_veils[code] = s
+	var m := ShaderMaterial.new()
+	m.shader = _veils[code]
+	m.set_shader_parameter("tint", tint)
 	return m
 
 func _building_overlay_color(b: Dictionary, mode: String) -> Color:
@@ -3620,7 +3623,7 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}, lite: bool = fals
 	# and per-approach traffic signals (replaces the old round asphalt pads)
 	for hk in touched.keys():
 		if not _chunk_lamps.has(hk):
-			_chunk_lamps[hk] = PackedVector3Array()
+			_chunk_lamps[hk] = [PackedVector3Array(), PackedVector2Array()]
 	if lite:
 		for hk in only.keys():
 			far.mark_lite(hk, _road_tile(hk))
@@ -3698,14 +3701,21 @@ func _update_lamp_pools(delta: float) -> void:
 		add_child(_pool_mmi)
 	var buf := PackedFloat32Array()
 	var r2 := pool_range * pool_range
-	for p in _lamp_pos:
+	# an oval along the road that runs into the next lamp's; narrow on bridges, where there is only air beside the road
+	var along := 21.0 if road_detail >= 2 else 15.0
+	var across := 12.5 if road_detail >= 2 else 9.5
+	for i in range(_lamp_pos.size()):
+		var p := _lamp_pos[i]
 		var dx := p.x - c.x
 		var dz := p.z - c.z
 		if dx * dx + dz * dz < r2:
-			buf.append_array([1.0, 0.0, 0.0, p.x, 0.0, 1.0, 0.0, p.y - 7.30, 0.0, 0.0, 1.0, p.z])
+			var d := _lamp_dir[i]
+			var y := p.y - 7.30
+			var a := across if y - TerrainField.sample_height(p.x, p.z) < 2.5 else minf(across, 8.5)
+			buf.append_array([a * d.x, 0.0, -along * d.y, p.x, 0.0, 1.0, 0.0, y, a * d.y, 0.0, along * d.x, p.z])
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.mesh = DetailMeshes.lamp_light(10.5 if road_detail < 2 else 13.0, 7.4)
+	mm.mesh = DetailMeshes.lamp_light(1.0, 7.4)
 	mm.instance_count = buf.size() / 12
 	if mm.instance_count > 0:
 		mm.buffer = buf
@@ -4423,9 +4433,11 @@ func _spawn_arched_lamp(base_pos: Vector3, inward: Vector3, yaw: float) -> void:
 	_note_lamp(base_pos, inward)
 
 func _note_lamp(base_pos: Vector3, inward: Vector3) -> void:
-	var lamps: PackedVector3Array = _chunk_lamps.get(_cur_chunk, PackedVector3Array())
-	lamps.append(base_pos + Vector3(0, 7.45, 0) + inward * 1.95)
-	_chunk_lamps[_cur_chunk] = lamps
+	if not _chunk_lamps.has(_cur_chunk):
+		_chunk_lamps[_cur_chunk] = [PackedVector3Array(), PackedVector2Array()]
+	var lamps: Array = _chunk_lamps[_cur_chunk]
+	lamps[0].append(base_pos + Vector3(0, 7.45, 0) + inward * 1.95)   # (no cast here: a cast packed array is a copy)
+	lamps[1].append(Vector2(inward.x, inward.z).normalized())
 
 func _spawn_street_tree(pos: Vector3) -> void:
 	var h := fposmod(pos.x * 0.37 + pos.z * 0.23, 1.0)
@@ -4711,10 +4723,8 @@ func _build_power_lines(sim: CitySimulation) -> void:
 	forest_root.add_child(root)
 	_deco_lines = root
 	tower_spots.clear()
-	var wire_st := SurfaceTool.new()
-	wire_st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var sub_st := SurfaceTool.new()
-	sub_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var wires := BoxTiles.new(2048.0, BoxTiles.THIN)
+	var yards := BoxTiles.new(4096.0)
 	for line in [[Vector2(cx + 3400.0, cz - 3200.0), Vector2(cx + 950.0, cz - 700.0)], [Vector2(cx - 4200.0, cz - 2600.0), Vector2(cx - 1300.0, cz - 650.0)],
 			[Vector2(cx + 1500.0, cz + 4200.0), Vector2(cx + 900.0, cz + 900.0)]]:
 		var a: Vector2 = line[0]
@@ -4743,17 +4753,17 @@ func _build_power_lines(sim: CitySimulation) -> void:
 		if not bases.is_empty():
 			var tips := _place_towers(root, bases, dirs, 54.0)
 			for i in range(1, tips.size()):
-				_string_wires_st(wire_st, tips[i - 1], tips[i], 9.0, 0.22)
+				wires.string_wires(B.mat_granite_dark, tips[i - 1], tips[i], 9.0, 0.22)
 		if spots.size() >= 2:
 			var last: Vector2 = spots[spots.size() - 1]
 			var sub := last + Vector2(dir.x, dir.z) * 26.0
 			if _pylon_spot_ok(sim, sub, 18.0):
-				_build_substation(sub_st, Vector3(sub.x, TerrainField.sample_height(sub.x, sub.y), sub.y), dir)
-	_commit_st(root, wire_st, B.mat_granite_dark, "Wires")
-	_commit_st(root, sub_st, B.mat_aluminum, "Substations")
+				_build_substation(yards, Vector3(sub.x, TerrainField.sample_height(sub.x, sub.y), sub.y), dir)
+	wires.commit(root, "Wires", false)
+	yards.commit(root, "Substations")
 
 # Fast line geometry: towers are instances of one cached tower mesh, wires and pipes are written straight into
-# a SurfaceTool (no per-beam nodes to merge), so a re-layout costs a few milliseconds.
+# BoxTiles (no per-beam nodes to merge), so a re-layout costs a few milliseconds.
 var _pylon_cache: Dictionary = {}   # height -> [mesh, local arm tips]
 
 func _pylon_proto(th: float) -> Array:
@@ -4793,68 +4803,20 @@ func _place_towers(root: Node3D, bases: Array, dirs: Array, th: float) -> Array:
 	root.add_child(mmi)
 	return out
 
-static func _st_beam(st: SurfaceTool, a: Vector3, b: Vector3, thick: float) -> void:
-	var d := b - a
-	if d.length_squared() < 1e-4:
-		return
-	var f := d.normalized()
-	var up := Vector3.UP if absf(f.y) < 0.99 else Vector3.RIGHT
-	var x := f.cross(up).normalized() * (thick * 0.5)
-	var y := x.cross(f).normalized() * (thick * 0.5)
-	var c := [a - x - y, a + x - y, a + x + y, a - x + y, b - x - y, b + x - y, b + x + y, b - x + y]
-	for q in [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [3, 2, 1, 0], [4, 5, 6, 7]]:
-		var n: Vector3 = ((c[q[1]] - c[q[0]]) as Vector3).cross(c[q[2]] - c[q[0]]).normalized()
-		for k in [0, 1, 2, 0, 2, 3]:
-			st.set_normal(n)
-			st.add_vertex(c[q[k]])
-
-static func _st_cuboid(st: SurfaceTool, center: Vector3, size: Vector3, yaw: float) -> void:
-	var f := Vector3(sin(yaw), 0, cos(yaw)) * (size.z * 0.5)
-	var r := Vector3(cos(yaw), 0, -sin(yaw)) * (size.x * 0.5)
-	var u := Vector3(0, size.y * 0.5, 0)
-	var c := [center - r - u - f, center + r - u - f, center + r + u - f, center - r + u - f,
-		center - r - u + f, center + r - u + f, center + r + u + f, center - r + u + f]
-	for q in [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [3, 2, 1, 0], [4, 5, 6, 7]]:
-		var n: Vector3 = ((c[q[1]] - c[q[0]]) as Vector3).cross(c[q[2]] - c[q[0]]).normalized()
-		for k in [0, 1, 2, 0, 2, 3]:
-			st.set_normal(n)
-			st.add_vertex(c[q[k]])
-
-static func _commit_st(root: Node3D, st: SurfaceTool, mat: Material, name: String) -> void:
-	var mi := MeshInstance3D.new()
-	mi.name = name
-	mi.mesh = st.commit()
-	mi.material_override = mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
-	root.add_child(mi)
-
-# Sagging conductors between two towers' arm tips
-static func _string_wires_st(st: SurfaceTool, a_tops: Array, b_tops: Array, sag: float, thick: float) -> void:
-	for k in range(mini(a_tops.size(), b_tops.size())):
-		var p0: Vector3 = a_tops[k]
-		var p1: Vector3 = b_tops[k]
-		var last := p0
-		for s in range(1, 7):
-			var u := float(s) / 6.0
-			var cur := p0.lerp(p1, u)
-			cur.y -= 4.0 * sag * u * (1.0 - u)
-			_st_beam(st, last, cur, thick)
-			last = cur
-
 # 변전소: fenced yard with transformers and gantries
-func _build_substation(st: SurfaceTool, c: Vector3, dir: Vector3) -> void:
+func _build_substation(yard: BoxTiles, c: Vector3, dir: Vector3) -> void:
 	var yaw := atan2(dir.x, dir.z)
-	_st_cuboid(st, c + Vector3(0, 0.15, 0), Vector3(26, 0.3, 22), yaw)
+	yard.cuboid(B.mat_concrete, c + Vector3(0, 0.0, 0), Vector3(26, 0.6, 22), yaw)
 	var right := Vector3(cos(yaw), 0, -sin(yaw))
 	var fwd := Vector3(sin(yaw), 0, cos(yaw))
 	for k in range(3):
 		var p := c + right * (float(k) - 1.0) * 6.0
-		_st_cuboid(st, p + Vector3(0, 1.5, 0), Vector3(3.0, 3.0, 4.0), yaw)
-		_st_cuboid(st, p + Vector3(0, 6.5, 0) - fwd * 6.0, Vector3(0.4, 13.0, 0.4), yaw)
-	_st_cuboid(st, c + Vector3(0, 12.8, 0) - fwd * 6.0, Vector3(16.0, 0.4, 0.4), yaw)
+		yard.cuboid(B.mat_industrial, p + Vector3(0, 1.5, 0), Vector3(3.0, 3.0, 4.0), yaw)
+		yard.cuboid(B.mat_aluminum, p + Vector3(0, 6.5, 0) - fwd * 6.0, Vector3(0.4, 13.0, 0.4), yaw)
+	yard.cuboid(B.mat_aluminum, c + Vector3(0, 12.8, 0) - fwd * 6.0, Vector3(16.0, 0.4, 0.4), yaw)
 	for s in [-1.0, 1.0]:
-		_st_cuboid(st, c + right * s * 13.0 + Vector3(0, 1.1, 0), Vector3(0.12, 2.2, 22), yaw)
-		_st_cuboid(st, c + fwd * s * 11.0 + Vector3(0, 1.1, 0), Vector3(26, 2.2, 0.12), yaw)
+		yard.cuboid(B.mat_aluminum, c + right * s * 13.0 + Vector3(0, 1.1, 0), Vector3(0.12, 2.2, 22), yaw)
+		yard.cuboid(B.mat_aluminum, c + fwd * s * 11.0 + Vector3(0, 1.1, 0), Vector3(26, 2.2, 0.12), yaw)
 	_clear_trees_circle(c, 16.0)
 
 # Buildings bucketed on a 64 m grid while towers are being laid (rebuilt per layout pass)

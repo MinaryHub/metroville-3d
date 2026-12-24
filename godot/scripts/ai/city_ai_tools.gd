@@ -826,12 +826,12 @@ func place_building(args: Dictionary) -> Dictionary:
 	if not CitySimulation.BUILDING_SPECS.has(t):
 		return {"ok": false, "error": "알 수 없는 건물 종류: %s" % t}
 	if CitySimulation.ZONED_TYPES.has(t):
-		return {"ok": false, "error": "%s은(는) 용도지역을 지정하면 시민이 짓습니다 (zone_area 사용)" % CitySimulation.BUILDING_SPECS[t]["name"]}
+		return {"ok": false, "error": "%s 용도지역을 지정하면 시민이 짓습니다 (zone_area 사용)" % Josa.on(CitySimulation.BUILDING_SPECS[t]["name"], "은/는")}
 	if t == "metro_station":
 		return {"ok": false, "error": "지하철역은 build_metro_line으로 노선과 함께 지으세요"}
 	var spec: Dictionary = CitySimulation.BUILDING_SPECS[t]
 	if not sim.is_building_unlocked(t):
-		return {"ok": false, "error": "%s은(는) 인구 %s명 달성 시 해금됩니다" % [spec["name"], CitySimulation.MILESTONES[spec.get("ms", 0)]["pop"]]}
+		return {"ok": false, "error": "%s 인구 %s명 달성 시 해금됩니다" % [Josa.on(spec["name"], "은/는"), CitySimulation.MILESTONES[spec.get("ms", 0)]["pop"]]}
 	if _money() < int(spec["cost"]):
 		return {"ok": false, "error": "자금 부족 (₩%d 필요, 보유 ₩%d)" % [spec["cost"], _money()]}
 	var yaw := deg_to_rad(_num(args, "rotation", 0.0))

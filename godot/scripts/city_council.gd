@@ -278,15 +278,21 @@ static func _plant_candidate(sim: CitySimulation) -> Dictionary:
 			best = e[1]
 	return best
 
+static func is_through_street(sim: CitySimulation, sg: Dictionary) -> bool:
+	if sg.get("regional", false) or bool(sg.get("closed", false)) or int(sg.get("elev", 0)) != 0:
+		return false
+	# dead ends would cut off their only access
+	return (sim.roads.nodes[sg["start_id"]]["segments"] as Array).size() >= 2 and (sim.roads.nodes[sg["end_id"]]["segments"] as Array).size() >= 2
+
 static func _busiest_road(sim: CitySimulation) -> int:
+	# in a big city the last tick already knows
+	if sim.roads.segments.size() > 800 and sim.roads.segments.has(sim.busiest_sid) and is_through_street(sim, sim.roads.segments[sim.busiest_sid]):
+		return sim.busiest_sid
 	var best := -1
 	var best_v := 0.0
 	for sid in sim.roads.segments.keys():
 		var sg: Dictionary = sim.roads.segments[sid]
-		if sg.get("regional", false) or bool(sg.get("closed", false)) or int(sg.get("elev", 0)) != 0:
-			continue
-		# dead ends would cut off their only access
-		if (sim.roads.nodes[sg["start_id"]]["segments"] as Array).size() < 2 or (sim.roads.nodes[sg["end_id"]]["segments"] as Array).size() < 2:
+		if not is_through_street(sim, sg):
 			continue
 		var v := float(sg.get("congestion", 0.0)) + 0.01
 		if v > best_v:
@@ -471,7 +477,7 @@ static func resolve_issue(sim: CitySimulation, idx: int, timed_out: bool = false
 	st["issue_cd"] = int(round(float(_day_rng(sim, "cd").randi_range(6, 10)) / maxf(0.2, GameModes.issue_rate(sim))))
 	if not timed_out:
 		CityAwards.count(sim, "issues")
-	sim.push_news("[시정 현안] %s: %s%s" % [t, "결정이 늦어져 '%s'(으)로 처리되었습니다" % ch["label"] if timed_out else "'%s' 결정" % ch["label"],
+	sim.push_news("[시정 현안] %s: %s%s" % [t, "결정이 늦어져 '%s'%s 처리되었습니다" % [ch["label"], Josa.pick(ch["label"], "으로/로")] if timed_out else "'%s' 결정" % ch["label"],
 		" (₩%s%s)" % [CitySimulation._fmt(cost), "/일" if per_day else ""] if cost > 0 else ""], iss["pos"], int(iss["bid"]), "warn" if timed_out else "info")
 	sim._instant_tick()
 	sim.issue_closed.emit()

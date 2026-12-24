@@ -5,7 +5,7 @@ extends Node3D
 # lands, flocks of birds, and what the seasons send through the air (petals, leaves, snowflakes, fireflies). Everything
 # is made when it is needed and costs nothing while there is nothing to see.
 
-const PUFFS := 300
+const PUFFS := 420
 const PALETTES := [
 	[Color(1.0, 0.72, 0.25), Color(1.0, 0.30, 0.12)], [Color(0.35, 0.78, 1.0), Color(0.30, 0.35, 1.0)], [Color(1.0, 0.42, 0.70), Color(0.75, 0.25, 1.0)],
 	[Color(0.50, 1.0, 0.55), Color(0.95, 1.0, 0.45)], [Color(1.0, 0.95, 0.80), Color(1.0, 0.70, 0.30)], [Color(1.0, 0.35, 0.30), Color(1.0, 0.85, 0.40)],
@@ -136,6 +136,15 @@ func shell(at: Vector3, r: float) -> void:
 	if audio != null:
 		audio.play_at("firework", _loud(at) * 0.8)
 
+# Seen from above, the sky over the city is outside the picture: burst only as high as it still shows
+func _in_view(p: Vector3, low: float) -> Vector3:
+	if cam.is_position_behind(p):
+		return p
+	var top := cam.get_viewport().get_visible_rect().size.y * 0.25
+	while p.y > low and cam.unproject_position(p).y < top:
+		p.y -= 12.0
+	return p
+
 func _update_fireworks(dt: float) -> void:
 	for s in _shows:
 		s["left"] = float(s["left"]) - dt
@@ -145,7 +154,8 @@ func _update_fireworks(dt: float) -> void:
 			var a := _rng.randf() * TAU
 			var sp: float = float(s["spread"]) * _rng.randf_range(0.3, 1.0)
 			var hi: float = float(s["high"])
-			shell((s["pos"] as Vector3) + Vector3(cos(a) * sp, hi + _rng.randf_range(20.0, 70.0), sin(a) * sp), _rng.randf_range(26.0, 48.0) * clampf(hi / 110.0, 0.9, 1.8))
+			var from: Vector3 = s["pos"]
+			shell(_in_view(from + Vector3(cos(a) * sp, hi + _rng.randf_range(20.0, 70.0), sin(a) * sp), from.y + hi * 0.55), _rng.randf_range(42.0, 84.0) * clampf(hi / 110.0, 0.9, 1.6))
 	_shows = _shows.filter(func(s): return float(s["left"]) > 0.0)
 	var glow := 0.0
 	for s in _shells:
@@ -236,7 +246,7 @@ func _update_puffs(dt: float) -> void:
 		var k: float = float(p[2]) / float(p[3])
 		mm.set_instance_transform(i, Transform3D(Basis(), p[0]))
 		mm.set_instance_color(i, p[6])
-		mm.set_instance_custom_data(i, Color(lerpf(p[4], p[5], 1.0 - pow(1.0 - k, 2.0)), float(p[8]) + k * 0.8, float(p[7]) * minf(1.0, k * 9.0) * pow(1.0 - k, 0.7), float(p[9]) * maxf(0.0, 1.0 - k * 2.2)))
+		mm.set_instance_custom_data(i, Color(lerpf(p[4], p[5], 1.0 - pow(1.0 - k, 2.0)), float(p[8]) + k * 0.8, float(p[7]) * minf(1.0, k * 9.0) * pow(1.0 - k, 0.7), float(p[9]) * maxf(0.0, 1.0 - k * 7.0)))
 	_puff_mm.visible = true
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -361,10 +371,10 @@ func _update_launches(dt: float) -> void:
 			if h < 90.0:      # the pad disappears in a rolling cloud
 				for _i in range(2):
 					var a := _rng.randf() * TAU
-					var out := _rng.randf_range(30.0, 95.0)
-					puff(pad + Vector3(cos(a), 0, sin(a)) * 5.0, Vector3(cos(a) * out, _rng.randf_range(2.0, 12.0), sin(a) * out), _rng.randf_range(4.5, 8.0), 6.0, _rng.randf_range(20.0, 40.0), Color(0.90, 0.89, 0.87).darkened(_rng.randf() * 0.12), 0.92, 0.35)
+					var out := _rng.randf_range(12.0, 105.0)
+					puff(pad + Vector3(cos(a) * 6.0, 4.0, sin(a) * 6.0), Vector3(cos(a) * out, _rng.randf_range(6.0, 34.0) * (1.3 - out / 105.0), sin(a) * out), _rng.randf_range(5.0, 8.5), 7.0, _rng.randf_range(22.0, 38.0), Color(0.99, 0.97, 0.94).darkened(_rng.randf() * 0.10), 1.0, 0.5)
 			if h < 2600.0:    # the trail that stays in the sky
-				puff(at + Vector3(_rng.randf_range(-1, 1), -22.0, _rng.randf_range(-1, 1)), Vector3(_rng.randf_range(-3, 3), -22.0, _rng.randf_range(-3, 3)), _rng.randf_range(5.0, 8.0), 3.4, 15.0 + h * 0.012, Color(0.95, 0.95, 0.96), 0.9, 1.0)
+				puff(at + Vector3(_rng.randf_range(-1, 1), -22.0, _rng.randf_range(-1, 1)), Vector3(_rng.randf_range(-3, 3), -22.0, _rng.randf_range(-3, 3)), _rng.randf_range(5.0, 8.0), 4.0, 17.0 + h * 0.014, Color(1.0, 0.99, 0.97), 1.0, 1.0)
 	var keep: Array = []
 	for l in _launches:
 		if float(l["t"]) < FLIGHT:
@@ -388,7 +398,15 @@ func _update_birds(dt: float, night: float) -> void:
 		var st := SurfaceTool.new()
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		for sx in [-1.0, 1.0]:
-			for tri in [[Vector3(0, 0, 0.42), Vector3(0, 0, -0.34), Vector3(0.62 * sx, 0, 0.10)], [Vector3(0.62 * sx, 0, 0.10), Vector3(0, 0, -0.34), Vector3(1.25 * sx, 0, -0.20)]]:
+			# half a gull: arm, hand and half the body
+			var root := Vector3(0, 0, 0.20)
+			var heel := Vector3(0, 0, -0.14)
+			var wrist := Vector3(0.52 * sx, 0, 0.30)
+			var inner := Vector3(0.56 * sx, 0, 0.04)
+			var tip := Vector3(1.34 * sx, 0, -0.20)
+			for tri in [[root, wrist, heel], [wrist, inner, heel], [wrist, tip, inner],
+					[Vector3(0, 0, 0.62), Vector3(0.10 * sx, 0, 0.18), Vector3(0, 0, -0.30)], [Vector3(0.10 * sx, 0, 0.18), Vector3(0.05 * sx, 0, -0.42), Vector3(0, 0, -0.30)],
+					[Vector3(0, 0, -0.24), Vector3(0.17 * sx, 0, -0.66), Vector3(0, 0, -0.60)]]:
 				for p in tri:
 					st.set_uv(Vector2(absf(p.x), 0.5 + p.z))
 					st.add_vertex(p)

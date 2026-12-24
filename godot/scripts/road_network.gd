@@ -508,6 +508,34 @@ func nearest_on_segments(pos: Vector3, radius: float, exclude: Array = []) -> Di
 				best = {"seg_id": seg["id"], "t": t, "pos": sample_pos(seg, t), "dist": d}
 	return best
 
+# Does a road run over this lot (centre, yaw, width, depth)? Every road nearby is followed along its line, so that none slips
+# through a wide lot. Tunnels do not count, nor does a bridge that passes well above a building of the height h
+func crosses_site(pos: Vector3, yaw: float, w: float, d: float, h: float) -> bool:
+	var reach := Vector2(w, d).length() * 0.5 + 20.0
+	var cs := cos(-yaw)
+	var sn := sin(-yaw)
+	for seg in segments_near(Rect2(pos.x - reach, pos.z - reach, reach * 2.0, reach * 2.0)):
+		if int(seg.get("elev", 0)) < 0:
+			continue
+		var hw := half_total_width(seg["type"]) - 0.3
+		var ex := w * 0.5 + hw
+		var ez := d * 0.5 + hw
+		var poly: PackedVector3Array = seg["poly"]
+		var last := Vector2.INF
+		for i in range(poly.size()):
+			var dx := poly[i].x - pos.x
+			var dz := poly[i].z - pos.z
+			var q := Vector2(dx * cs + dz * sn, -dx * sn + dz * cs)
+			if last != Vector2.INF and not (minf(q.x, last.x) > ex or maxf(q.x, last.x) < -ex or minf(q.y, last.y) > ez or maxf(q.y, last.y) < -ez):
+				if not (seg["is_bridge"] and minf(poly[i].y, poly[i - 1].y) > pos.y + h + 1.0):
+					var n := maxi(1, int(ceil(q.distance_to(last) / 3.0)))
+					for k in range(n + 1):
+						var p := last.lerp(q, float(k) / float(n))
+						if Vector2(maxf(absf(p.x) - w * 0.5, 0.0), maxf(absf(p.y) - d * 0.5, 0.0)).length() < hw:
+							return true
+			last = q
+	return false
+
 static func _seg_intersect_2d(a: Vector2, b: Vector2, c: Vector2, d: Vector2) -> Vector2:
 	# returns (u, v) params on ab and cd, or (-1,-1) when no proper intersection
 	var r := b - a

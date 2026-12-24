@@ -27,7 +27,7 @@ void vertex() {
 	VERTEX += inverse(mat3(MODEL_MATRIX)) * off;
 	v_wp = wp;
 	v_n = normalize((MODEL_NORMAL_MATRIX) * NORMAL);
-	v_ao = UV2.x;
+	v_ao = -UV2.x;
 }
 
 void fragment() {

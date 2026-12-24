@@ -258,10 +258,6 @@ var _cat_buttons: Dictionary = {}
 var _btn_bulldoze: Button
 var _btn_light: Button
 
-var _news_btn: Button
-var _news_icon: Panel
-var _news_pos := Vector3.ZERO
-var _news_bid := -1
 
 var _dock: PanelContainer
 var _tray: PanelContainer
@@ -297,7 +293,7 @@ var _cur_tool: String = "inspect"
 var _cur_sub: String = ""
 var _top_left: Control
 var _top_right: Control
-var _news_cc: CenterContainer
+var feed: NewsFeed
 var _news_vp_w: float = -1.0
 
 var _iv_panel: PanelContainer
@@ -325,7 +321,6 @@ var _btn_more: Button
 var _strip_cc: CenterContainer
 var _strip: HBoxContainer
 var _rci_h := 40.0
-var _news_t := 0.0
 
 var _insp: PanelContainer
 var _insp_title: Label
@@ -626,6 +621,11 @@ func set_ui_size_label(idx: int) -> void:
 	for i in range(_ui_size_buttons.size()):
 		_style_btn(_ui_size_buttons[i], ACCENT if i == idx else BTN_BG)
 
+# (every override makes a label lay itself out again, five times a second: only when the colour changes)
+static func _tint(l: Label, c: Color) -> void:
+	if not l.has_theme_color_override("font_color") or l.get_theme_color("font_color") != c:
+		l.add_theme_color_override("font_color", c)
+
 func refresh_telemetry(sim: CitySimulation) -> void:
 	var s: Dictionary = sim.state
 	if _dist_panel != null and _dist_panel.visible:
@@ -637,11 +637,12 @@ func refresh_telemetry(sim: CitySimulation) -> void:
 	var pk_tag := (" · " + pk) if pk != "평시" else ""
 	var ev_d: Dictionary = s.get("active_event", {})
 	var ev_tag := (" · " + str(ev_d.get("title", "")).split("·")[0].strip_edges()) if not ev_d.is_empty() else ""
-	_lbl_date.text = "%s · %02d:%02d%s" % [sim.date_string(), hh, mm, pk_tag]
-	_lbl_date.tooltip_text = "%s · %s · %02d:%02d%s%s" % [sim.date_string(), sim.season_name(), hh, mm, pk_tag, ev_tag]
 	if compact:
 		var ds: String = sim.date_string()
 		_lbl_date.text = "%s · %02d:%02d" % [ds.substr(ds.find("년") + 1).strip_edges(), hh, mm]
+	else:
+		_lbl_date.text = "%s · %02d:%02d%s" % [sim.date_string(), hh, mm, pk_tag]
+		_lbl_date.tooltip_text = "%s · %s · %02d:%02d%s%s" % [sim.date_string(), sim.season_name(), hh, mm, pk_tag, ev_tag]
 	var pm: float = s["pm25"]
 	var g := CitySimulation.pm_grade(pm)
 	var wx := ""
@@ -649,7 +650,7 @@ func refresh_telemetry(sim: CitySimulation) -> void:
 	elif float(s["rain"]) > 0.2: wx = " · 비"
 	elif float(s["snow"]) > 0.3: wx = " · 눈"
 	_lbl_env.text = "초미세먼지 %d %s%s" % [int(pm), g, wx]
-	_lbl_env.add_theme_color_override("font_color", {"좋음": Color(0.45, 0.75, 1.0), "보통": Color(0.45, 0.92, 0.55), "나쁨": Color(1.0, 0.70, 0.30), "매우나쁨": Color(1.0, 0.40, 0.40)}[g])
+	_tint(_lbl_env, {"좋음": Color(0.45, 0.75, 1.0), "보통": Color(0.45, 0.92, 0.55), "나쁨": Color(1.0, 0.70, 0.30), "매우나쁨": Color(1.0, 0.40, 0.40)}[g])
 	if _stats_panel.visible:
 		_refresh_stats(sim)
 	refresh_scenario(sim)
@@ -664,10 +665,10 @@ func refresh_telemetry(sim: CitySimulation) -> void:
 		var ph: Array = s["pop_history"]
 		var dp := int(s["population"]) - int(ph[-1]) if not ph.is_empty() else 0
 		_lbl_pop_d.text = "" if dp == 0 else "%s%s" % ["▲" if dp > 0 else "▼", _fmt_num(absi(dp))]
-		_lbl_pop_d.add_theme_color_override("font_color", Color(0.45, 0.92, 0.55) if dp > 0 else Color(1.0, 0.55, 0.50))
+		_tint(_lbl_pop_d, Color(0.45, 0.92, 0.55) if dp > 0 else Color(1.0, 0.55, 0.50))
 	var net: int = s["daily_net"]
 	_lbl_income.text = "%s₩%s/일" % ["+" if net >= 0 else "", _fmt_num(net)]
-	_lbl_income.add_theme_color_override("font_color", Color(0.45, 0.92, 0.55) if net >= 0 else Color(1.0, 0.45, 0.42))
+	_tint(_lbl_income, Color(0.45, 0.92, 0.55) if net >= 0 else Color(1.0, 0.45, 0.42))
 	_lbl_happy.text = "%d%%" % int(s["happiness"] * 100.0)
 	for k in ["r", "c", "i", "o"]:
 		var f: ColorRect = _rci_fills[k]
@@ -676,13 +677,7 @@ func refresh_telemetry(sim: CitySimulation) -> void:
 		f.size.y = f.custom_minimum_size.y
 		f.position.y = _rci_h - f.size.y
 
-	if not sim.news.is_empty():
-		var n: Dictionary = sim.news[0]
-		if _news_btn.text != "  " + n["text"]:
-			_news_t = 9.0
-		_news_btn.text = "  " + n["text"]
-		_news_pos = n["pos"]
-		_news_bid = n["bid"]
+	feed.refresh(sim)
 
 	if _econ_panel.visible:
 		_refresh_econ(s)
@@ -912,12 +907,13 @@ func _process(_delta: float) -> void:
 	_roll_step(_delta)
 	if _touch_bar != null:
 		_touch_bar.visible = _touch_ui and _cur_tool != "inspect" and not _has_blocking_panel_open()
-	if _news_cc != null and (vp.x != _news_vp_w or Engine.get_process_frames() % 60 == 0):
+	if feed != null and (vp.x != _news_vp_w or Engine.get_process_frames() % 60 == 0):
 		_news_vp_w = vp.x
 		_fit_news(vp)
-	if compact and _news_cc != null:
-		_news_t -= _delta
-		_news_cc.visible = _news_t > 0.0 and _dock.visible and not _tray.visible and not _has_blocking_panel_open() and not _tut_panel.visible
+	if feed != null:
+		feed.tick(_delta)
+		if compact:
+			feed.cc.visible = feed.fresh > 0.0 and _dock.visible and not _tray.visible and not _has_blocking_panel_open() and not _tut_panel.visible
 	for p in _ui_panels:
 		if is_instance_valid(p) and p.visible:
 			_fit_panel(p, vp)
@@ -932,24 +928,24 @@ func _fit_news(vp: Vector2) -> void:
 		var room := vp.x - _strip_cc.offset_left + _strip_cc.offset_right
 		_lbl_income.visible = true
 		_lbl_income.visible = _strip.get_combined_minimum_size().x + 10.0 <= room
-		_news_btn.custom_minimum_size.x = clampf(vp.x - 300.0, 200.0, 560.0)
+		feed.set_width(clampf(vp.x - 300.0, 200.0, 560.0))
 		var top := -(_dock_h() + 6.0)
-		_news_cc.offset_top = top - 38.0
-		_news_cc.offset_bottom = top
+		feed.cc.offset_top = top - 38.0
+		feed.cc.offset_bottom = top
 		return
 	var left_end := _top_left.position.x + _top_left.get_combined_minimum_size().x + 8.0
 	var right_w := _top_right.get_combined_minimum_size().x + 14.0 + 8.0
 	var gap := vp.x - left_end - right_w
-	var full_w := 44.0 + 500.0
+	var full_w := 48.0 + 500.0
 	if vp.x * 0.5 - full_w * 0.5 >= left_end and vp.x * 0.5 + full_w * 0.5 <= vp.x - right_w:
-		_news_cc.offset_left = 0.0
-		_news_cc.offset_right = 0.0
-		_news_btn.custom_minimum_size.x = 500.0
+		feed.cc.offset_left = 0.0
+		feed.cc.offset_right = 0.0
+		feed.set_width(500.0)
 	else:
-		_news_cc.offset_left = left_end
-		_news_cc.offset_right = -right_w
-		_news_btn.custom_minimum_size.x = clampf(gap - 44.0, 0.0, 500.0)
-	_news_btn.visible = _news_btn.custom_minimum_size.x >= 90.0
+		feed.cc.offset_left = left_end
+		feed.cc.offset_right = -right_w
+		feed.set_width(clampf(gap - 48.0, 0.0, 500.0))
+	feed.btn.visible = feed.btn.custom_minimum_size.x >= 90.0
 
 # Height taken by the bottom dock, margin included
 func _dock_h() -> float:
@@ -1089,7 +1085,8 @@ func _build_ui() -> void:
 		_build_strip()
 		_build_more_panel()
 	_build_top_left()
-	_build_news()
+	feed = NewsFeed.new()
+	feed.build(self)
 	_build_top_right()
 	_build_dock()
 	_build_tray()
@@ -1321,48 +1318,23 @@ func _build_top_left() -> void:
 	set_undo_available(false)
 	set_redo_available(false)
 
+# The icon fades, the button stays: a see-through button is hard to read over the city
+static func _dim_btn(b: Button, on: bool) -> void:
+	b.disabled = not on
+	for c in b.get_children():
+		(c as CanvasItem).modulate.a = 1.0 if on else 0.35
+
 func set_undo_available(on: bool, label: String = "") -> void:
 	if _btn_undo == null:
 		return
-	_btn_undo.disabled = not on
-	_btn_undo.modulate = Color(1, 1, 1, 1.0 if on else 0.45)
+	_dim_btn(_btn_undo, on)
 	_btn_undo.tooltip_text = ("실행 취소: %s (Ctrl+Z)" % label) if on and label != "" else "실행 취소 (Ctrl+Z)"
 
 func set_redo_available(on: bool, label: String = "") -> void:
 	if _btn_redo == null:
 		return
-	_btn_redo.disabled = not on
-	_btn_redo.modulate = Color(1, 1, 1, 1.0 if on else 0.45)
+	_dim_btn(_btn_redo, on)
 	_btn_redo.tooltip_text = ("다시 실행: %s (Ctrl+Y)" % label) if on and label != "" else "다시 실행 (Ctrl+Y)"
-
-func _build_news() -> void:
-	var cc := CenterContainer.new()
-	_news_cc = cc
-	cc.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	cc.offset_top = 12; cc.offset_bottom = 56
-	cc.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_root.add_child(cc)
-	var hb := HBoxContainer.new()
-	hb.add_theme_constant_override("separation", 0)
-	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cc.add_child(hb)
-	if compact:   # a line above the dock that comes up when there is something new
-		cc.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-		cc.offset_top = -136; cc.offset_bottom = -98
-	var bird := _icon_btn("info", Vector2(38, 38) if compact else Vector2(44, 44), "시민 소식 피드", Color(0.10, 0.52, 0.80))
-	bird.pressed.connect(func(): event_clicked.emit(_news_pos, _news_bid))
-	hb.add_child(_reg(bird))
-	_news_btn = Button.new()
-	_news_btn.custom_minimum_size = Vector2(500, 38 if compact else 44)
-	_news_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	_news_btn.clip_text = true
-	_news_btn.focus_mode = Control.FOCUS_NONE
-	_news_btn.tooltip_text = "클릭하면 해당 위치로 카메라 이동"
-	_style_btn(_news_btn, Color(0.97, 0.98, 1.0, 0.94), 10)
-	_news_btn.add_theme_color_override("font_color", Color(0.10, 0.14, 0.22))
-	_news_btn.add_theme_color_override("font_hover_color", Color(0.05, 0.30, 0.55))
-	_news_btn.pressed.connect(func(): event_clicked.emit(_news_pos, _news_bid))
-	hb.add_child(_reg(_news_btn))
 
 func _build_top_right() -> void:
 	var hb := HBoxContainer.new()
@@ -4090,6 +4062,8 @@ func _refresh_inspector(b: Dictionary) -> void:
 # ---------------------------------------------------------------------------
 func _on_notify(text: String, kind: String) -> void:
 	if kind == "chirp" or kind == "info" or (_sim != null and _sim.quiet):
+		return
+	if feed != null and feed.on_list(text):
 		return
 	var p := _panel(Color(0.08, 0.12, 0.18, 0.95), 8, 8)
 	p.mouse_filter = Control.MOUSE_FILTER_IGNORE

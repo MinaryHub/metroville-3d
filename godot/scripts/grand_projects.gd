@@ -19,7 +19,7 @@ const DATA := {
 		"line": "유리 돔 세 채 안에 열대우림을 옮겨 놓은 온실 식물원.",
 		"fx": {"pm": -5.0, "happy": 0.015, "uhi": -0.6}, "gain": "초미세먼지 -5 · 행복도 +1.5% · 열섬 완화"},
 	"gp_palace": {"days": 3.0, "stage": 65000, "need": ["tourism", 400.0, "관광 수입 하루 ₩400 이상"], "icon": "gate",
-		"line": "불타 사라진 왕궁을 옛 모습 그대로. 정전과 회랑, 월대까지 되살립니다.",
+		"line": "경복궁을 본떠 되살리는 조선의 법궁. 광화문과 근정전, 연못 위 경회루까지 옛 모습 그대로 짓습니다.",
 		"fx": {"tourism": 0.30, "happy": 0.015, "school": 0.04}, "gain": "관광 수입 +30% · 행복도 +1.5% · 학군 점수 +4%"},
 	"gp_arena": {"days": 3.0, "stage": 85000, "need": ["transit", 15.0, "대중교통 분담률 15% 이상"], "icon": "music",
 		"line": "4만 석 돔 공연장. 세계 투어가 들르는 도시가 됩니다.",
@@ -76,6 +76,8 @@ static func metric(sim: CitySimulation, key: String) -> float:
 		"degree": return float(st.get("edu_high", 0.0)) * 100.0
 		"grand": return float(finished(sim))
 		"office":
+			if sim.buildings.size() > CitySimulation.BIG_CITY and sim.tally.has(key):
+				return float(sim.tally[key])
 			var n := 0
 			for b in sim.buildings:
 				if CitySimulation.cat_of(b["type"]) == "off":

@@ -104,7 +104,7 @@ const BUILDING_SPECS := {
 	# National projects (국책 사업, GrandProjects): one of each, built in three paid stages
 	"gp_wheel":  {"name": "강변 대관람차", "cost": 40000, "upkeep": 700, "w": 84.0, "d": 40.0, "base_h": 100.0, "step_h": 0.0, "res": 0, "jobs": 60, "pow": -16.0, "wat": -4.0, "svc": "park", "radius": 900.0, "ms": 4, "tourism": 30, "grand": true},
 	"gp_dome":   {"name": "유리 온실 식물원", "cost": 50000, "upkeep": 800, "w": 104.0, "d": 80.0, "base_h": 34.0, "step_h": 0.0, "res": 0, "jobs": 90, "pow": -14.0, "wat": -16.0, "svc": "park", "radius": 1000.0, "ms": 4, "tourism": 26, "grand": true},
-	"gp_palace": {"name": "왕궁 복원", "cost": 65000, "upkeep": 900, "w": 120.0, "d": 100.0, "base_h": 26.0, "step_h": 0.0, "res": 0, "jobs": 110, "pow": -8.0, "wat": -6.0, "svc": "park", "radius": 1200.0, "ms": 5, "tourism": 60, "grand": true},
+	"gp_palace": {"name": "왕궁 복원", "cost": 65000, "upkeep": 900, "w": 150.0, "d": 190.0, "base_h": 29.0, "step_h": 0.0, "res": 0, "jobs": 110, "pow": -8.0, "wat": -6.0, "svc": "park", "radius": 1200.0, "ms": 5, "tourism": 60, "grand": true},
 	"gp_arena":  {"name": "돔 아레나", "cost": 85000, "upkeep": 1300, "w": 112.0, "d": 112.0, "base_h": 40.0, "step_h": 0.0, "res": 0, "jobs": 260, "pow": -34.0, "wat": -14.0, "svc": "park", "radius": 1100.0, "ms": 5, "tourism": 56, "boost": {"c": 0.08}, "grand": true},
 	"gp_tower":  {"name": "하늘기둥 타워", "cost": 130000, "upkeep": 2200, "w": 72.0, "d": 72.0, "base_h": 420.0, "step_h": 0.0, "res": 0, "jobs": 1400, "pow": -60.0, "wat": -26.0, "svc": "park", "radius": 1400.0, "ms": 6, "tourism": 70, "boost": {"o": 0.10}, "grand": true},
 	"gp_fusion": {"name": "핵융합 발전소", "cost": 150000, "upkeep": 2600, "w": 130.0, "d": 96.0, "base_h": 52.0, "step_h": 0.0, "res": 0, "jobs": 420, "pow": 4000.0, "wat": -20.0, "ms": 6, "tourism": 14, "grand": true},
@@ -913,7 +913,7 @@ func _update_credit() -> void:
 	grade = clampi(grade, old - 1, old + 1)
 	if grade != old:
 		state["credit"] = grade
-		push_news("[은행] 도시 신용등급이 %s(으)로 %s" % [credit_grade(), "상향되었습니다" if grade < old else "하향되었습니다"], state["event_pos"], -1, "info" if grade < old else "warn")
+		push_news("[은행] 도시 신용등급이 %s로 %s" % [credit_grade(), "상향되었습니다" if grade < old else "하향되었습니다"], state["event_pos"], -1, "info" if grade < old else "warn")
 	if int(state["missed"]) > 0 and tr >= 0.0:
 		state["missed"] = maxi(0, int(state["missed"]) - 2)
 
@@ -1275,11 +1275,17 @@ func _place_building_at(btype: String, pos: Vector3, yaw: float, level: int, fre
 			return {}
 		state["treasury"] -= spec["cost"]
 	var b := _make_building(btype, pos, yaw, level)
+	if spec.has("grand"):
+		b["pos"] = pos      # (at the height of the pad, see evaluate_placement)
 	_apply_level_stats(b)
 	b["fill"] = 1.0
 	_register(b)
 	b["cells"] = zones.claim_rect(b["id"], b["pos"], yaw, b["w"] + 2.0, b["d"] + 2.0)
 	return b
+
+# How far a road may reach into the edge of an apartment complex. The builders of the real cities allow for some: their
+# sites come from the map, and so do the streets around them
+var site_slack := 0.0
 
 # Snap & validity evaluation for ploppable (service) buildings — drives the ghost preview
 func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over: float = 0.0, d_over: float = 0.0, ignore_bid: int = -1, cost_over: int = -1) -> Dictionary:
@@ -1291,7 +1297,7 @@ func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over:
 	var pos := cursor
 	var yaw := user_yaw
 	var snapped := false
-	var on := roads.nearest_on_segments(cursor, d * 0.5 + 40.0 if big else 46.0)
+	var on := roads.nearest_on_segments(cursor, d * 0.5 + 40.0 if big or spec.has("grand") else 46.0)
 	if not on.is_empty() and btype != "wind":
 		var seg: Dictionary = roads.segments[on["seg_id"]]
 		if RoadNetwork.ROAD_SPECS[seg["type"]]["zoning"] and not seg["is_bridge"] and int(seg.get("elev", 0)) == 0:
@@ -1323,7 +1329,10 @@ func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over:
 		res["valid"] = false
 		res["reason"] = "단지는 도로(2·4차선)에 접해야 합니다"
 		return res
-	var pts := _rect_points(pos, yaw, w, d, 5 if big or spec.has("grand") else 3)
+	var grid := 5 if big else 3
+	if spec.has("grand"):
+		grid = clampi(int(ceil(maxf(w, d) / 16.0)) + 1, 5, 13)      # close enough together to find a brook on the site
+	var pts := _rect_points(pos, yaw, w, d, grid)
 	for p in pts:
 		if not is_owned(p):
 			res["valid"] = false; res["reason"] = "소유하지 않은 토지입니다"; return res
@@ -1334,14 +1343,20 @@ func evaluate_placement(btype: String, cursor: Vector3, user_yaw: float, w_over:
 		hmin = minf(hmin, gy); hmax = maxf(hmax, gy)
 		if gy < TerrainField.WATER_LEVEL + 0.4:
 			res["valid"] = false; res["reason"] = "물 위에는 지을 수 없습니다"; return res
-		var on2 := roads.nearest_on_segments(p, 14.0)
-		if not on2.is_empty():
-			var sg: Dictionary = roads.segments[on2["seg_id"]]
-			if on2["dist"] < RoadNetwork.half_total_width(sg["type"]) - 0.3 and not sg["is_bridge"] and int(sg.get("elev", 0)) >= 0:
-				res["valid"] = false; res["reason"] = "도로와 겹칩니다"; return res
+	var slack := site_slack if big else 0.0
+	if roads.crosses_site(pos, yaw, w - slack * 2.0, d - slack * 2.0, float(spec["base_h"])):
+		res["valid"] = false; res["reason"] = "도로와 겹칩니다"; return res
 	var large_hub: bool = big or spec.has("grand") or btype in ["seaport", "cargo_rail", "airport"]
 	if hmax - hmin > (18.0 if large_hub else 9.0):
 		res["valid"] = false; res["reason"] = "경사가 너무 급합니다"; return res
+	if spec.has("grand"):
+		# the pad lies level with the street in front, or halfway up the slope
+		var level := (hmin + hmax) * 0.5
+		if snapped:
+			var street: Dictionary = roads.segments[on["seg_id"]]
+			level = RoadNetwork.deck_y(street, on["pos"], roads.sample_right(street, on["t"])) - 0.1
+		pos.y = maxf(clampf(level, hmax - 12.0, hmin + 12.0), TerrainField.WATER_LEVEL + 1.0)
+		res["pos"] = pos
 	for b in buildings_near(pos, Vector2(w, d).length() * 0.5 + 130.0):
 		if int(b["id"]) == ignore_bid:
 			continue
@@ -1374,6 +1389,7 @@ func place_service(btype: String, cursor: Vector3, user_yaw: float) -> bool:
 	if b.is_empty():
 		return false
 	if BUILDING_SPECS[btype].has("grand"):
+		level_site(b, true)
 		GrandProjects.begin(self, b)
 	if not UtilityNet.exempt(b) and util.access_of(self, b).is_empty():
 		# away from roads: lay the service lines to the nearest road (up to 600 m), otherwise warn
@@ -1383,7 +1399,7 @@ func place_service(btype: String, cursor: Vector3, user_yaw: float) -> bool:
 			notify.emit("%s: 도로까지 송전선·상수도관 자동 연결 (₩%s)" % [BUILDING_SPECS[btype]["name"], _fmt(lc)], "info")
 			utility_changed.emit()
 		elif lc < 0:
-			notify.emit("%s가 도로망과 떨어져 있습니다. 송전선·상수도관으로 연결하세요" % BUILDING_SPECS[btype]["name"], "error")
+			notify.emit("%s 도로망과 떨어져 있습니다. 송전선·상수도관으로 연결하세요" % Josa.on(BUILDING_SPECS[btype]["name"], "이/가"), "error")
 	_instant_tick()
 	building_added.emit(b)
 	zones_changed.emit()
@@ -1442,6 +1458,7 @@ func relocate_building(bid: int, cursor: Vector3, user_yaw: float) -> bool:
 	var cost: int = int(ev["cost"])
 	state["treasury"] -= cost
 	_move_building_record(b, ev["pos"], float(ev["yaw"]))
+	level_site(b, true)
 	if not UtilityNet.exempt(b) and util.access_of(self, b).is_empty():
 		var lc := util.link_building(self, b, 600.0)
 		if lc > 0:
@@ -1481,7 +1498,7 @@ func place_complex(size: String, cursor: Vector3, user_yaw: float) -> bool:
 	_apply_level_stats(b)
 	_register(b)
 	b["cells"] = zones.claim_rect(b["id"], b["pos"], b["yaw"], b["w"], b["d"])
-	level_site(b)
+	level_site(b, true)
 	push_news("%s(%s) 사업 계획이 승인되었습니다. 주거 수요가 생기면 착공합니다." % [b["name"], cs["name"]], b["pos"], b["id"], "info")
 	building_added.emit(b)
 	zones_changed.emit()
@@ -1689,11 +1706,39 @@ static func display_name(b: Dictionary) -> String:
 static func problem_name(p: String) -> String:
 	return {"power": "정전", "water": "단수", "goods": "상품 부족", "pollution": "산업 오염", "garbage": "쓰레기 쌓임"}.get(p, p)
 
-# Apartment complexes sit on a levelled pad (the ground is graded around it)
-func level_site(b: Dictionary) -> void:
-	if BUILDING_SPECS[b["type"]].get("complex", false) or BUILDING_SPECS[b["type"]].has("grand"):
-		TerrainField.level_rect(b["pos"], float(b["yaw"]), float(b["w"]), float(b["d"]), float(b["pos"].y), 24.0,
-			func(x: float, z: float) -> bool: return roads.distance_to_roads(Vector3(x, 0.0, z), 12.0) < 12.0)
+# Apartment complexes and national projects sit on a levelled pad (the ground is graded around it).
+# mind_neighbours: leave the ground under the buildings next door as it is
+func level_site(b: Dictionary, mind_neighbours: bool = false) -> void:
+	var spec: Dictionary = BUILDING_SPECS[b["type"]]
+	var grand: bool = spec.has("grand")
+	if not grand and not spec.get("complex", false):
+		return
+	var c: Vector3 = b["pos"]
+	var near: Array = []
+	if mind_neighbours:
+		for o in buildings_near(c, Vector2(float(b["w"]), float(b["d"])).length() * 0.5 + 120.0):
+			if int(o["id"]) != int(b["id"]):
+				near.append([o["pos"], cos(float(o["yaw"])), sin(float(o["yaw"])), float(o["w"]) * 0.5 + 9.0, float(o["d"]) * 0.5 + 9.0])
+	TerrainField.level_rect(c, float(b["yaw"]), float(b["w"]), float(b["d"]), c.y, 24.0, func(x: float, z: float, out: float) -> int:
+		var held := (out > 0.0 or grand) and roads.distance_to_roads(Vector3(x, 0.0, z), 12.0) < 12.0
+		for n in near:
+			if held:
+				break
+			var dx: float = x - n[0].x
+			var dz: float = z - n[0].z
+			held = absf(dx * n[1] - dz * n[2]) < n[3] and absf(dx * n[2] + dz * n[1]) < n[4]
+		return 0 if not held else (2 if out > 0.0 else 1))
+	if mind_neighbours and not planted_trees.is_empty():
+		# trees on the site are felled, those on the graded slopes stay on the ground
+		var kept: Array = []
+		for tr in planted_trees:
+			var tp: Vector3 = tr["pos"]
+			if _in_rect(tp, c, float(b["yaw"]), float(b["w"]) + 3.0, float(b["d"]) + 3.0):
+				continue
+			tr["pos"] = Vector3(tp.x, TerrainField.sample_height(tp.x, tp.z), tp.z)
+			kept.append(tr)
+		planted_trees = kept
+		landscape_changed.emit()
 
 func _remove_building(bid: int, free_cells: bool) -> void:
 	if not _b_index.has(bid):
@@ -2185,7 +2230,8 @@ func load_dict(d: Dictionary) -> void:
 		_register(b)
 		var pad := 0.0 if b["zoned"] else 2.0
 		b["cells"] = zones.claim_rect(b["id"], b["pos"], b["yaw"], float(b["w"]) + pad, float(b["d"]) + pad)
-		level_site(b)
+		if not d.has("terrain_edits"):   # (else the pads are part of the edits: grading them again would wear the slopes down)
+			level_site(b)
 	_next_b_id = int(d.get("next_b_id", buildings.size() + 1))
 	_next_line_id = int(d.get("next_line_id", 1))
 	for e in d.get("metro_lines", []):
@@ -2231,6 +2277,8 @@ func load_dict(d: Dictionary) -> void:
 		state["n_old"] = 0.0
 	if d.has("utility"):
 		util.from_dict(d["utility"])
+		if RealCities.is_real() and not (d["utility"] as Dictionary).has("swept"):
+			util.sweep(self)
 	else:
 		util.auto_link(self)   # saves before v1.8: tie remote plants to the road grid
 	for e in d.get("trees", []):
@@ -3838,6 +3886,9 @@ func _tick(tick_dt: float) -> void:
 	state["power_grids"] = grids
 	var n_nogrid := 0
 	var n_lowpress := 0
+	var why_bid := {"nogrid": -1, "": -1}
+	var n_tall := 0
+	var n_tower := 0
 	# Garbage & sewage (grace period while the town is small)
 	var gar_prod := (float(state["population"]) * 0.012 + float(state["total_jobs"]) * 0.008) * (0.75 if policy("recycling") else 1.0) * maxf(0.2, 1.0 + perk("garbage"))
 	# part of the waste can leave the city by rail and barge (뉴욕: almost all of it goes to out-of-state landfills)
@@ -3911,6 +3962,11 @@ func _tick(tick_dt: float) -> void:
 		if up_f > 0.0 and not b["zoned"] and not b.get("decor", false):
 			aging_f += up_f * CityCouncil.aging_factor(b, day_now)
 		if b["status"] == "active":
+			var bh := float(b["h"])
+			if bh >= 40.0:
+				n_tall += 1
+				if bh >= 80.0:
+					n_tower += 1
 			if btype == "cargo_terminal":
 				terminals += 1
 			elif btype == "seaport":
@@ -3971,8 +4027,14 @@ func _tick(tick_dt: float) -> void:
 			elif wr < 0.02 and w_ratio > 0.5 and uwhy == "":
 				uwhy = "nowater_net"
 		b["util_why"] = uwhy
-		if uwhy == "nogrid": n_nogrid += 1
-		elif uwhy != "": n_lowpress += 1
+		if uwhy == "nogrid":
+			if n_nogrid == 0:
+				why_bid["nogrid"] = int(b["id"])
+			n_nogrid += 1
+		elif uwhy != "":
+			if n_lowpress == 0:
+				why_bid[""] = int(b["id"])
+			n_lowpress += 1
 		b["has_goods"] = true
 		if flooding and b["status"] != "flooded":
 			_flood_check(b)
@@ -4285,6 +4347,8 @@ func _tick(tick_dt: float) -> void:
 	state["population"] = pop
 	state["util_nogrid"] = n_nogrid
 	state["util_lowpress"] = n_lowpress
+	_why_bid = why_bid
+	tally = {"high_rise": n_tall, "towers": n_tower, "office": int(acc["off_jobs"])}
 	state["total_jobs"] = jobs
 	state["employed"] = emp
 	state["workforce"] = workforce
@@ -4374,6 +4438,8 @@ func _tick(tick_dt: float) -> void:
 	var freight_relief := 1.0 - freight_rail_share * 0.28
 	var road_mul := maxf(0.4, 1.0 + perk("road_cap"))
 	var flow_sum := float(maxi(0, total_segs - active_sids.size()))
+	var busy_sid := -1
+	var busy_v := 0.0
 	for sid in active_sids.keys():
 		n_it += 1
 		if n_it & 31 == 0 and over_budget():
@@ -4394,7 +4460,11 @@ func _tick(tick_dt: float) -> void:
 		seg["congestion"] = cg
 		if cg > 0.0:
 			_congested_segs[sid] = true
+		if cg > busy_v and CityCouncil.is_through_street(self, seg):
+			busy_v = cg
+			busy_sid = int(sid)
 		flow_sum += clampf(1.0 - cg * 0.55, 0.25, 1.0)
+	busiest_sid = busy_sid
 	state["traffic_flow"] = flow_sum / float(total_segs) if total_segs > 0 else 1.0
 	var th := float(state["time_hours"])
 	if th >= 7.0 and th < 9.5:
@@ -4719,6 +4789,10 @@ func push_news(text: String, pos: Vector3, bid: int, kind: String) -> void:
 	notify.emit(text, kind)
 
 func _first_util_why(why: String) -> Dictionary:
+	var known: Dictionary = get_building(int(_why_bid.get(why, -1)))
+	var kw := str(known.get("util_why", ""))
+	if (why != "" and kw == why) or (why == "" and kw != "" and kw != "nogrid"):
+		return known
 	for b in buildings:
 		var w := str(b.get("util_why", ""))
 		if (why != "" and w == why) or (why == "" and w != "" and w != "nogrid"):
@@ -4799,6 +4873,10 @@ var _traffic_segs: Array = []
 var _nids_cache: Array = []
 var _nids_sig := Vector2i(-1, -1)
 var _congested_segs: Dictionary = {}
+# What the last tick came across on its way through the whole city, so that tips and windows need not walk it again
+var tally: Dictionary = {}           # towers, high_rise, office
+var busiest_sid := -1                # the most congested street that is not a dead end
+var _why_bid := {"nogrid": -1, "": -1}   # the first building without power / without water pressure
 var _road_upkeep_cache: int = 0
 var _road_upkeep_sig := Vector2i(-1, -1)
 

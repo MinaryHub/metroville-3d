@@ -95,6 +95,8 @@ static func metric(sim: CitySimulation, key: String) -> float:
 				m = maxi(m, (l["stations"] as Array).size())
 			return float(m)
 		"towers", "high_rise":
+			if sim.buildings.size() > CitySimulation.BIG_CITY and sim.tally.has(key):
+				return float(sim.tally[key])
 			var n := 0
 			var hh := 80.0 if key == "towers" else 40.0
 			for b in sim.buildings:
@@ -291,7 +293,7 @@ static func _rank_day(sim: CitySimulation) -> void:
 			if at <= int(k) and int(d["best_rank"]) > int(k):
 				CityGrowth.grant(sim, int(RANK_PTS[k]), "전국 %d위" % int(k))
 		d["best_rank"] = at
-		sim.push_news("전국 도시 순위 %d위! %s을(를) 앞질렀습니다." % [at, list[at][0] if at < list.size() else "이웃 도시"], sim.state["event_pos"], -1, "milestone")
+		sim.push_news("전국 도시 순위 %d위! %s 앞질렀습니다." % [at, Josa.on(list[at][0] if at < list.size() else "이웃 도시", "을/를")], sim.state["event_pos"], -1, "milestone")
 	elif at > was and at <= 5:
 		sim.push_news("전국 도시 순위가 %d위로 내려갔습니다." % at, sim.state["event_pos"], -1, "warn")
 

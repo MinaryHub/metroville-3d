@@ -383,7 +383,7 @@ static func crown(kind: String, radius: float, height: float) -> ArrayMesh:
 			var p: Vector3 = ps[i]
 			st.set_normal(((p - nc) * Vector3(1.0 / radius, 2.0 / height, 1.0 / radius)).normalized())
 			st.set_uv(uvs[i])
-			st.set_uv2(Vector2(ao, 0.0))
+			st.set_uv2(Vector2(-ao, 0.0))      # (below zero: a leaf card, see CityRenderer._veil)
 			st.add_vertex(p)
 	if kind == "cone":
 		var tiers := 7

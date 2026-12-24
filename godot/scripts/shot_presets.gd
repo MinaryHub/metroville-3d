@@ -2,8 +2,11 @@ class_name ShotPresets
 extends RefCounted
 
 # More --preset=... views for the headless screenshots (see main_city.gd, _parse_cli_screenshot_args).
-#   --preset=grand     one national project: MV_GRAND=<type>[:progress 0..1], MV_VIEW=yaw,pitch,distance, MV_LIGHT=night|sunset
+#   --preset=grand     one national project: MV_GRAND=<type>[:progress 0..1], MV_VIEW=yaw,pitch,distance, MV_LIGHT=night|sunset,
+#                      MV_HOVER=1: with the pointer on it, MV_INFO=<info view>
 #   --preset=wonders   all seven finished, seen together
+#   --preset=city      the sample city: MV_VIEW=dx,dz,yaw,pitch,distance, MV_LIGHT, MV_GLOW=1 (floodlit towers)
+#   --preset=news      after three days, with the list of past news open
 
 static func apply(main: Node3D, arg: String) -> void:
 	match arg:
@@ -21,6 +24,10 @@ static func apply(main: Node3D, arg: String) -> void:
 			main.cam.pitch_deg = float(v[1])
 			main.cam.distance = float(v[2])
 			main._speed_mult = 0.0
+			if OS.has_environment("MV_HOVER"):
+				main._shot_hover = b["pos"] + Vector3(0, 8, 0)
+			if OS.has_environment("MV_INFO"):
+				main._set_infoview(OS.get_environment("MV_INFO"))
 		"--preset=wonders":
 			_light(main)
 			var c := Vector3.ZERO
@@ -37,6 +44,25 @@ static func apply(main: Node3D, arg: String) -> void:
 			main.cam.pitch_deg = float(v[1])
 			main.cam.distance = float(v[2])
 			main._speed_mult = 0.0
+
+		"--preset=city":
+			_light(main)
+			main.cam.set_downtown_view()
+			if OS.has_environment("MV_VIEW"):
+				var v := OS.get_environment("MV_VIEW").split(",")
+				var x := TerrainField.WORLD_CENTER + float(v[0])
+				var z := TerrainField.WORLD_CENTER + float(v[1])
+				main.cam.target = Vector3(x, TerrainField.sample_height(x, z), z)
+				main.cam.yaw_deg = float(v[2])
+				main.cam.pitch_deg = float(v[3])
+				main.cam.distance = float(v[4])
+
+		"--preset=news":
+			main.cam.set_downtown_view()
+			for i in range(int(CitySimulation.DAY_SECONDS * 3.0)):
+				main.sim.step_frame(1.0, 1.0)
+			if not main.hud.feed.list.visible:
+				main.hud.feed.toggle()
 
 static func _light(main: Node3D) -> void:
 	if OS.has_environment("MV_GLOW"):
@@ -57,6 +83,7 @@ static func build(main: Node3D, btype: String, progress: float = 1.0) -> Diction
 		print("SHOT no site for ", btype)
 		return {}
 	var b := sim._place_building_at(btype, spot["pos"], spot["yaw"], 1, false)
+	sim.level_site(b, true)
 	if progress >= 1.0:
 		b["status"] = "active"
 		b["build_t"] = 1.0
@@ -132,10 +159,12 @@ static func photo(main: Node3D) -> void:
 	main.photo._ratio = int(OS.get_environment("MV_RATIO"))
 	main.photo._apply_air()
 
-static func effect(main: Node3D, kind: String, secs: float) -> void:
+static func effect(main: Node3D, what: String) -> void:
+	var kind := what.get_slice(":", 0)
+	var secs := float(what.get_slice(":", 1)) if what.contains(":") else 4.0
 	var fx: CityFX = main.fx
 	match kind:
-		"fireworks":
+		"fireworks", "":
 			fx.celebrate(main.cam.target, 60.0, 110.0, 130.0)
 			main._light_mode = 2
 			main._apply_lighting()

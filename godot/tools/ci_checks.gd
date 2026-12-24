@@ -8,12 +8,12 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 169
+const EXPECTED_CHECKS := 179
 const SECTIONS := ["demo_city", "bank", "council", "districts_and_hanok", "utility_lines",
 	"fire_dispatch", "traffic", "commute", "dust_scenario", "save_roundtrip",
 	"backup_and_restore", "stage1_controls", "audio_synth", "mobile_large_city", "stage3_diagnostics_and_transit",
-	"road_craft_and_ux", "stage4_landscape_and_variety", "signs_and_city_scale", "surface_shading", "city_simulator_lab", "ai_tools",
-	"phone_layout", "growth_plan", "national_projects", "awards_and_rank", "modes_and_daily", "front_end", "camera_feel", "sliced_ticks", "big_city_frames", "uiwang_map", "newyork_map", "seoul_map"]
+	"road_craft_and_ux", "stage4_landscape_and_variety", "signs_and_city_scale", "surface_shading", "map_pieces", "city_simulator_lab", "ai_tools",
+	"phone_layout", "growth_plan", "national_projects", "wide_sites", "awards_and_rank", "modes_and_daily", "front_end", "camera_feel", "sliced_ticks", "big_city_frames", "uiwang_map", "newyork_map", "seoul_map"]
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -753,10 +753,23 @@ func uiwang_map() -> void:
 	check("uiwang.terrain", TerrainField.is_water(lake.x, lake.y) and TerrainField.sample_height(peak.x, peak.y) > 350.0 and not TerrainField.is_water(hall.x, hall.y))
 	UiwangMap.build(sim)
 	var pop := int(sim.state["population"])
-	check("uiwang.build", pop > 120000 and pop < 220000 and UiwangMap._log.size() <= 3, "pop=%d skipped=%d" % [pop, UiwangMap._log.size()])
+	check("uiwang.build", pop > 120000 and pop < 220000 and sim.buildings.size() > 3000 and UiwangMap._log.size() <= 3,
+		"pop=%d buildings=%d skipped=%d" % [pop, sim.buildings.size(), UiwangMap._log.size()])
 	run_days(sim, 1)
 	check("uiwang.stable", int(sim.state["population"]) > int(pop * 0.85) and int(sim.state["util_nogrid"]) == 0, "pop=%d" % int(sim.state["population"]))
 	check("uiwang.districts", sim.districts.list.size() == 6 and not sim.districts.find_by_name("부곡동").is_empty())
+	# no lines left over from sites that were tried and given up; old saves lose theirs when they are loaded
+	var loose := 0
+	for l in sim.util.lines:
+		if l["kind"] == "power" and sim.util.line_power_status(sim, int(l["id"]))["status"] != "live":
+			loose += 1
+	var laid := sim.util.lines.size()
+	var plant: Dictionary = sim.facilities()[0]
+	var street: Vector3 = sim.roads.nearest_on_segments(plant["pos"], 600.0)["pos"]
+	sim.util.add_line("power", plant["pos"], street)
+	sim.util.add_line("power", Vector3(peak.x, 0.0, peak.y), street)      # (starts on a bare mountain top)
+	sim.util.sweep(sim)
+	check("uiwang.utility_lines", loose == 0 and laid < 60 and sim.util.lines.size() == laid + 1, "%d lines, %d dead, %d after the sweep" % [laid, loose, sim.util.lines.size()])
 	var err := SaveSystem.save(sim, "ci_uiwang", {})
 	TerrainField.set_map("default")
 	var s2 := CitySimulation.new()
@@ -855,6 +868,9 @@ func big_city_frames() -> void:
 			inst += mmi.multimesh.instance_count
 			draws += 1
 	check("far.stand_ins", f.on and f.parts.size() == sim.buildings.size() and inst >= int(sim.buildings.size() * 0.9) and f.road_parts.size() > 20, "buildings=%d boxes=%d tiles=%d road areas=%d" % [f.parts.size(), inst, draws, f.road_parts.size()])
+	r._lamps_wait = 0.0
+	r._collect_lamps(1.0)
+	check("far.street_lamps", r._lamp_pos.size() > 50 and r._lamp_dir.size() == r._lamp_pos.size() and is_equal_approx(r._lamp_dir[0].length(), 1.0), "%d lamps, %d directions" % [r._lamp_pos.size(), r._lamp_dir.size()])
 	var c := Vector3(TerrainField.WORLD_CENTER, 60.0, TerrainField.WORLD_CENTER)
 	f._process_tiles(c)
 	var near_n := 0
@@ -1106,8 +1122,69 @@ func national_projects() -> void:
 					n.free()
 	check("projects.models", broken.is_empty(), str(broken))
 
+# The palace takes 150 x 190 m: the ground is graded to the street in front, undo gives the slope back, no road runs through
+func wide_sites() -> void:
+	var sim := demo()
+	sim.state["unlock_all"] = true
+	sim.state["treasury"] = 9000000
+	var spec: Dictionary = CitySimulation.BUILDING_SPECS["gp_palace"]
+	var w: float = spec["w"]
+	var d: float = spec["d"]
+	# the most sloping site beside a street that can still be built on
+	var site := {}
+	var fall := 0.0
+	for i in range(900):
+		var r := 90.0 * sqrt(float(i))
+		var ev := sim.evaluate_placement("gp_palace", Vector3(TerrainField.WORLD_CENTER + cos(float(i) * 2.4) * r, 0.0, TerrainField.WORLD_CENTER + sin(float(i) * 2.4) * r), 0.0)
+		if not ev["valid"] or not ev["snapped"]:
+			continue
+		var ys := CitySimulation._rect_points(ev["pos"], ev["yaw"], w, d, 7).map(func(p): return TerrainField.sample_height(p.x, p.z))
+		if ys.max() - ys.min() > fall:
+			fall = ys.max() - ys.min()
+			site = ev
+	var pos: Vector3 = site.get("pos", Vector3.ZERO)
+	var yaw: float = site.get("yaw", 0.0)
+	var inside := CitySimulation._rect_points(pos, yaw, w, d, 9)
+	var around := CitySimulation._rect_points(pos, yaw, w + 60.0, d + 60.0, 13)
+	var heights := func(at: Array) -> Array: return at.map(func(p): return TerrainField.sample_height(p.x, p.z))
+	var before: Array = heights.call(around)
+	var apart := func(a: Array, b: Array) -> float:
+		var m := 0.0
+		for i in range(a.size()):
+			m = maxf(m, absf(a[i] - b[i]))
+		return m
+	var undo := UndoStack.new(sim)
+	var c := Vector2(pos.x, pos.z)
+	var built: bool = undo.single("왕궁 복원 건설", Rect2(c, Vector2.ZERO).grow(230.0), func(): return sim.place_service("gp_palace", pos, yaw), true)
+	var b := GrandProjects.site(sim, "gp_palace")
+	var level: Array = heights.call(inside)
+	var after: Array = heights.call(around)
+	var above := 0
+	for y in level:
+		if y > pos.y + 0.25:      # (ground above the paving; below it the foundation shows)
+			above += 1
+	var front := pos + Vector3(sin(yaw), 0.0, cos(yaw)) * d * 0.5
+	var street := sim.roads.nearest_on_segments(front, 40.0)
+	var step: float = absf(street["pos"].y - pos.y) if not street.is_empty() else 99.0
+	check("sites.graded", built and fall > 2.0 and above == 0 and absf(b["pos"].y - pos.y) < 0.1 and step < maxf(1.5, fall - 12.0) and apart.call(before, after) > 1.0,
+		"fall=%.1fm, %d points above the pad, %.1fm from the street, ground moved by up to %.1fm" % [fall, above, step, apart.call(before, after)])
+	undo.undo()
+	var back: float = apart.call(before, heights.call(around))
+	var gone := GrandProjects.site(sim, "gp_palace").is_empty()
+	undo.redo()
+	var again: float = apart.call(after, heights.call(around))
+	check("sites.undo_ground", gone and back < 0.01 and again < 0.01 and not GrandProjects.site(sim, "gp_palace").is_empty(), "%.3f %.3f" % [back, again])
+	undo.undo()
+	var free := not sim.roads.crosses_site(pos, yaw, w, d, float(spec["base_h"]))
+	var side := Vector3(cos(yaw), 0.0, -sin(yaw))
+	var road := sim.build_road(pos - side * (w * 0.5 + 40.0), pos + side * (w * 0.5 + 40.0), RoadNetwork.RoadType.TWO_LANE)
+	check("sites.no_road_through", free and not road.is_empty() and sim.roads.crosses_site(pos, yaw, w, d, float(spec["base_h"])))
+	TerrainField.reset_edits()
+
 # Achievements, the seasonal report card and the national ranking
 func awards_and_rank() -> void:
+	check("text.particles", Josa.on("은하항시", "을/를") == "은하항시를" and Josa.on("왕궁", "이/가") == "왕궁이" and Josa.on("서울", "으로/로") == "서울로"
+		and Josa.on("도심", "으로/로") == "도심으로" and Josa.on("6", "이/가") == "6이" and Josa.on("2", "이/가") == "2가" and Josa.on("GPT-4", "과/와") == "GPT-4와" and Josa.on("버스(광역)", "은/는") == "버스(광역)은")
 	var dead: Array = []
 	var sim := demo()
 	run_days(sim, 1)
@@ -1227,6 +1304,21 @@ func front_end() -> void:
 	st._map = "coastal"
 	st._found()
 	check("front.title_screen", hidden and h._root.visible and not st.title and str(asked[0].get("level", "")) == "hard" and str(asked[0].get("map", "")) == "coastal" and str(asked[0].get("name", "")) != "", str(asked[0]))
+	# the news behind the line at the top: all of them, and a click goes to the place
+	for i in range(4):
+		sim.push_news("소식 %d" % i, Vector3(8000.0 + i, 20.0, 8100.0), -1, ["info", "warn", "milestone", "chirp"][i])
+	h.feed.refresh(sim)
+	h.feed.toggle()
+	var went := [Vector3.ZERO]
+	h.event_clicked.connect(func(p, _b): went[0] = p)
+	var rows := h.feed._rows.get_child_count()
+	(h.feed._rows.get_child(1) as Button).pressed.emit()
+	h.clear_toasts()
+	h._on_notify("소식 3", "warn")        # on the open list already
+	h._on_notify("저장했습니다", "milestone")
+	var popped := h._toast_box.get_child_count()
+	check("front.news_list", h.feed.list.visible and rows == sim.news.size() and h.feed._line.text == "소식 3" and is_equal_approx((went[0] as Vector3).x, 8002.0) and popped == 1, "%d rows, went to %s, %d pop-ups" % [rows, went[0], popped])
+	h.feed.toggle()
 	# every icon that is asked for by name exists
 	var icons := icon_names()
 	var missing := {}
@@ -1543,6 +1635,81 @@ func surface_shading() -> void:
 		if line.contains("light_angular_distance =") and not line.strip_edges().ends_with("= 0.0"):
 			ang_ok = false
 	check("gfx.sun_shadow_filter", ang_ok and src.contains("light_angular_distance = 0.0"))
+
+# Networks, water and ground drawn in squares of the map, and the plain colours that phones draw in one go
+func map_pieces() -> void:
+	var mat := BuildingBuilder.std_mat(Color(0.5, 0.5, 0.5), 0.8, 0.0)
+	var counts: Array = []
+	var outward := true
+	for shape in [BoxTiles.BOX, BoxTiles.STRIP, BoxTiles.WIRE]:
+		var from := Vector3(300.0, 20.0, 500.0)
+		var to := Vector3(330.0, 28.0, 460.0)
+		var far := Vector3(5000.0, 0.0, 0.0)
+		var tiles := BoxTiles.new(2048.0, BoxTiles.THIN)
+		tiles.beam(mat, from, to, 2.0, shape)
+		tiles.beam(mat, from + far, to + far, 2.0, shape)
+		var holder := Node3D.new()
+		tiles.commit(holder, "T")
+		var arr := ((holder.get_child(0) as MeshInstance3D).mesh as ArrayMesh).surface_get_arrays(0)
+		var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var ns: PackedVector3Array = arr[Mesh.ARRAY_NORMAL]
+		var ix: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
+		for t in range(0, ix.size(), 3):
+			var a := vs[ix[t]]
+			var b := vs[ix[t + 1]]
+			var c := vs[ix[t + 2]]
+			var n := (c - a).cross(b - a).normalized()      # (front faces run clockwise)
+			if n.dot(ns[ix[t]]) < 0.99 or n.dot((a + b + c) / 3.0 - (from + to) * 0.5) <= 0.0:
+				outward = false
+		counts.append([holder.get_child_count(), ix.size() / 3, (holder.get_child(0) as MeshInstance3D).visibility_range_end > BoxTiles.THIN])
+		holder.free()
+	check("pieces.boxes", outward and counts == [[2, 12, true], [2, 6, true], [2, 6, true]], str(counts))
+	# the same plain model with a draw for every colour, and painted
+	var was := PlainPaint.on
+	var surfaces := [0, 0]
+	var triangles := [0, 0]
+	var painted := true
+	for k in range(2):
+		PlainPaint.on = k == 1
+		var bb := BuildingBuilder.new()
+		bb.particles_enabled = false
+		var n := bb.build_building({"id": 5, "type": "cargo_terminal", "pos": Vector3.ZERO, "yaw": 0.0, "w": 46.0, "d": 34.0, "h": 11.0,
+			"level": 1, "style": 0, "status": "active", "zoned": false, "name": ""})
+		var am: ArrayMesh = (n.get_meta("merged") as MeshInstance3D).mesh
+		surfaces[k] = am.get_surface_count()
+		for i in range(surfaces[k]):
+			var arr := am.surface_get_arrays(i)
+			triangles[k] += (arr[Mesh.ARRAY_INDEX].size() if arr[Mesh.ARRAY_INDEX] != null else arr[Mesh.ARRAY_VERTEX].size()) / 3
+			if k == 1 and am.surface_get_material(i) == PlainPaint.material():
+				painted = painted and arr[Mesh.ARRAY_COLOR] != null and arr[Mesh.ARRAY_COLOR].size() == arr[Mesh.ARRAY_VERTEX].size()
+		n.free()
+	var off := 0.0
+	for k in range(24):
+		var m := BuildingBuilder.std_mat(Color.WHITE, 1.0 - float(k) / 23.0, float(k) / 23.0)
+		var a := roundi(PlainPaint.tone(m).a * 255.0)
+		off = maxf(off, maxf(absf(float(a / 32) / 7.0 - m.metallic), absf(float(a % 32) / 31.0 - m.roughness)))
+	var glow := BuildingBuilder.std_mat(Color.WHITE, 0.5, 0.0)
+	glow.emission_enabled = true
+	var glass := BuildingBuilder.std_mat(Color(1, 1, 1, 0.4), 0.1, 0.0)
+	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var own_draw := PlainPaint.tone(glow).a < 0.0 and PlainPaint.tone(glass).a < 0.0
+	PlainPaint.on = was
+	check("pieces.plain_paint", painted and own_draw and off < 0.08 and surfaces[1] < surfaces[0] - 2 and triangles[0] == triangles[1],
+		"%d draws -> %d, %d triangles" % [surfaces[0], surfaces[1], triangles[1]])
+	# phones' water: coarser where the bed is even, but the same surface
+	var area := func(meshes: Array) -> float:
+		var sum := 0.0
+		for me in meshes:
+			var arr := (me as ArrayMesh).surface_get_arrays(0)
+			var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			var ix: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
+			for t in range(0, ix.size(), 3):
+				sum += (vs[ix[t + 1]] - vs[ix[t]]).cross(vs[ix[t + 2]] - vs[ix[t]]).length() * 0.5
+		return sum / 1e6
+	var water := TerrainField.build_water(4)
+	var shelf := TerrainField.build_water(4, 0.0, 5.0)
+	var km2: float = area.call(water)
+	check("pieces.water", water.size() > 4 and km2 > 1.0 and absf(km2 - float(area.call(shelf))) < 0.001, "%d pieces, %.2f km2" % [water.size(), km2])
 
 func signs_and_city_scale() -> void:
 	# 1) Verify Korean vertical signs are strictly anchored to actual podium/wall heights & Z planes (zero floating)

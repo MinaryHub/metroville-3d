@@ -71,7 +71,7 @@ static func why_not(sim: CitySimulation, id: String) -> String:
 	if int(n[1]) > 0:
 		var prev := node_at(n[0], int(n[1]) - 1)
 		if not has(sim, prev):
-			return "먼저 '%s'을(를) 채택하세요" % NODES[prev][3]
+			return "먼저 '%s'%s 채택하세요" % [NODES[prev][3], Josa.pick(NODES[prev][3], "을/를")]
 	if points(sim) < int(n[2]):
 		return "발전 점수가 %d점 부족합니다" % (int(n[2]) - points(sim))
 	return ""
@@ -84,7 +84,7 @@ static func adopt(sim: CitySimulation, id: String) -> String:
 	d["pts"] = int(d["pts"]) - int(NODES[id][2])
 	(d["have"] as Array).append(id)
 	refresh(sim)
-	sim.push_news("발전 계획 '%s'이(가) 시행됩니다. %s" % [NODES[id][3], NODES[id][4]], sim.state["event_pos"], -1, "milestone")
+	sim.push_news("발전 계획 '%s'%s 시행됩니다. %s" % [NODES[id][3], Josa.pick(NODES[id][3], "이/가"), NODES[id][4]], sim.state["event_pos"], -1, "milestone")
 	sim.growth_changed.emit()
 	return ""
 

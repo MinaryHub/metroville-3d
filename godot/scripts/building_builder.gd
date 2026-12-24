@@ -1652,6 +1652,7 @@ func _build_tech_campus(root: Node3D, w: float, d: float, h: float, rng: RandomN
 # accumulators instead of making a mesh — the renderer merges many buildings into one city-chunk mesh
 var collect_out = null
 var collect_xf := Transform3D.IDENTITY
+var shadow_soup := true          # batch() also leaves the bare triangles for the merged shadow casters
 
 # When far_on is set, batch() also describes every sizeable part as a coloured box (FarView, 16 floats each)
 var far_on := false
@@ -1713,11 +1714,11 @@ func _far_emit(attr: Variant) -> void:
 		far_out.append_array([bx.x, by.x, bz.x, o.x, bx.y, by.y, bz.y, o.y, bx.z, by.z, bz.z, o.z, c.r, c.g, c.b, c.a])
 	_far_tmp.clear()
 
+# (no shader here reads tangents: they are left out)
 static func append_arrays(dst: Dictionary, arr: Array, xf: Transform3D) -> void:
 	if dst.is_empty():
 		dst["v"] = PackedVector3Array()
 		dst["n"] = PackedVector3Array()
-		dst["t"] = PackedFloat32Array()
 		dst["uv"] = PackedVector2Array()
 		dst["uv2"] = PackedVector2Array()
 		dst["c"] = PackedColorArray()
@@ -1725,48 +1726,39 @@ static func append_arrays(dst: Dictionary, arr: Array, xf: Transform3D) -> void:
 	var vv: PackedVector3Array = dst["v"]
 	var base := vv.size()
 	var src_v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-	var bas := xf.basis
-	for p in src_v:
-		vv.append(xf * p)
+	var n := src_v.size()
+	vv.append_array(xf * src_v)
 	dst["v"] = vv
 	var nn: PackedVector3Array = dst["n"]
 	var src_n = arr[Mesh.ARRAY_NORMAL]
-	if src_n is PackedVector3Array and src_n.size() == src_v.size():
-		for q in src_n:
-			nn.append(bas * q)
+	if src_n is PackedVector3Array and src_n.size() == n:
+		nn.append_array(Transform3D(xf.basis, Vector3.ZERO) * (src_n as PackedVector3Array))
 	else:
-		for _k in range(src_v.size()):
-			nn.append(Vector3.UP)
+		var up := PackedVector3Array()
+		up.resize(n)
+		up.fill(Vector3.UP)
+		nn.append_array(up)
 	dst["n"] = nn
-	var tt: PackedFloat32Array = dst["t"]
-	var src_t = arr[Mesh.ARRAY_TANGENT]
-	if src_t is PackedFloat32Array and src_t.size() == src_v.size() * 4:
-		for k in range(src_v.size()):
-			var tv := bas * Vector3(src_t[k * 4], src_t[k * 4 + 1], src_t[k * 4 + 2])
-			tt.append_array([tv.x, tv.y, tv.z, src_t[k * 4 + 3]])
-	else:
-		for _k in range(src_v.size()):
-			tt.append_array([1.0, 0.0, 0.0, 1.0])
-	dst["t"] = tt
-	var uu: PackedVector2Array = dst["uv"]
 	var src_uv = arr[Mesh.ARRAY_TEX_UV]
-	if src_uv is PackedVector2Array and src_uv.size() == src_v.size():
+	if src_uv is PackedVector2Array and src_uv.size() == n:
+		var uu: PackedVector2Array = dst["uv"]
+		uu.resize(base)      # (pieces before this one may have had none)
 		uu.append_array(src_uv)
-	else:
-		uu.resize(uu.size() + src_v.size())
-	dst["uv"] = uu
+		dst["uv"] = uu
 	var src_uv2 = arr[Mesh.ARRAY_TEX_UV2]
-	if src_uv2 is PackedVector2Array and src_uv2.size() == src_v.size():
+	if src_uv2 is PackedVector2Array and src_uv2.size() == n:
 		var u2: PackedVector2Array = dst["uv2"]
 		u2.append_array(src_uv2)
 		dst["uv2"] = u2
 	var cc: PackedColorArray = dst["c"]
 	var src_c = arr[Mesh.ARRAY_COLOR]
-	if src_c is PackedColorArray and src_c.size() == src_v.size():
+	if src_c is PackedColorArray and src_c.size() == n:
 		cc.append_array(src_c)
 	else:
-		for _k in range(src_v.size()):
-			cc.append(Color.WHITE)
+		var white := PackedColorArray()
+		white.resize(n)
+		white.fill(Color.WHITE)
+		cc.append_array(white)
 	dst["c"] = cc
 	var ii: PackedInt32Array = dst["i"]
 	var src_i = arr[Mesh.ARRAY_INDEX]
@@ -1774,8 +1766,7 @@ static func append_arrays(dst: Dictionary, arr: Array, xf: Transform3D) -> void:
 		for k in src_i:
 			ii.append(base + k)
 	else:
-		for k in range(src_v.size()):
-			ii.append(base + k)
+		ii.append_array(PackedInt32Array(range(base, base + n)))
 	dst["i"] = ii
 
 static func arrays_of(acc: Dictionary) -> Array:
@@ -1783,9 +1774,12 @@ static func arrays_of(acc: Dictionary) -> Array:
 	arr.resize(Mesh.ARRAY_MAX)
 	arr[Mesh.ARRAY_VERTEX] = acc["v"]
 	arr[Mesh.ARRAY_NORMAL] = acc["n"]
-	arr[Mesh.ARRAY_TANGENT] = acc["t"]
-	arr[Mesh.ARRAY_TEX_UV] = acc["uv"]
-	if (acc["uv2"] as PackedVector2Array).size() == (acc["v"] as PackedVector3Array).size():
+	var total := (acc["v"] as PackedVector3Array).size()
+	var uv: PackedVector2Array = acc["uv"]
+	if not uv.is_empty():
+		uv.resize(total)
+		arr[Mesh.ARRAY_TEX_UV] = uv
+	if (acc["uv2"] as PackedVector2Array).size() == total:
 		arr[Mesh.ARRAY_TEX_UV2] = acc["uv2"]
 	arr[Mesh.ARRAY_COLOR] = acc["c"]
 	arr[Mesh.ARRAY_INDEX] = acc["i"]
@@ -1851,6 +1845,8 @@ func batch(root: Node3D, chunk_size: float = 0.0, facade_attr: Variant = null) -
 		for key in order:
 			var g: Dictionary = groups[key]
 			var arr := (g["st"] as SurfaceTool).commit_to_arrays()
+			if g.has("runs"):
+				PlainPaint.apply(arr, g["runs"])
 			if facade_attr != null and g["mat"] is ShaderMaterial and facade_mats.has(g["mat"]):
 				_bake_facade(arr, g["parts"], facade_attr)
 			var mat: Material = g["mat"]
@@ -1878,11 +1874,14 @@ func batch(root: Node3D, chunk_size: float = 0.0, facade_attr: Variant = null) -
 		var st: SurfaceTool = g["st"]
 		# Build the arrays on the CPU and upload once (no read-back from the rendering server)
 		var arr := st.commit_to_arrays()
+		arr[Mesh.ARRAY_TANGENT] = null      # (no material here reads them)
+		if g.has("runs"):
+			PlainPaint.apply(arr, g["runs"])
 		if facade_attr != null and g["mat"] is ShaderMaterial and facade_mats.has(g["mat"]):
 			_bake_facade(arr, g["parts"], facade_attr)
 		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 		am.surface_set_material(am.get_surface_count() - 1, g["mat"])
-		if chunk_size <= 0.0:
+		if chunk_size <= 0.0 and shadow_soup:
 			# position-only triangle soup for the renderer's merged shadow proxies
 			st.deindex()
 			shadow_verts.append_array(st.commit_to_arrays()[Mesh.ARRAY_VERTEX])
@@ -1942,6 +1941,67 @@ static func _canonical_mesh(m: Mesh) -> Mesh:
 	_prim_cache[key] = m
 	return m
 
+# A mesh lives on the graphics card, and SurfaceTool.append_from() fetches it back for every single piece; the card has to
+# stop and hand it over each time. A shape that comes up a second time is kept in memory and answers from there.
+class KeptMesh extends Mesh:
+	var arrays: Array
+
+	func _get_surface_count() -> int:
+		return 1
+
+	func _surface_get_primitive_type(_index: int) -> int:
+		return Mesh.PRIMITIVE_TRIANGLES
+
+	func _surface_get_arrays(_index: int) -> Array:
+		return arrays
+
+static var _kept: Dictionary = {}      # shape (instance id) -> its copy in memory
+static var _met: Dictionary = {}       # shapes that came up once
+
+static func _in_memory(m: Mesh) -> Mesh:
+	var id := m.get_instance_id()
+	var hit: Mesh = _kept.get(id)
+	if hit != null:
+		return hit
+	if not _met.has(id):
+		if _met.size() > 20000:
+			_met.clear()
+		_met[id] = true
+		return m
+	if m is ArrayMesh and (m as ArrayMesh).surface_get_primitive_type(0) != Mesh.PRIMITIVE_TRIANGLES:
+		return m
+	if _kept.size() > 3000:
+		_kept.clear()
+	var k := KeptMesh.new()
+	k.arrays = m.surface_get_arrays(0)
+	_kept[id] = k
+	return k
+
+static var _kept_indexed: Dictionary = {}
+
+# In memory in any case, and with an index list: a painted piece takes shapes with and without one
+static func _indexed(m: Mesh) -> KeptMesh:
+	var id := m.get_instance_id()
+	var hit: KeptMesh = _kept_indexed.get(id)
+	if hit != null:
+		return hit
+	var k := _in_memory(m) as KeptMesh
+	var again := k != null
+	if k == null:
+		k = KeptMesh.new()
+		k.arrays = m.surface_get_arrays(0)
+	var ix = k.arrays[Mesh.ARRAY_INDEX]
+	if ix == null or (ix as PackedInt32Array).is_empty():
+		var with := KeptMesh.new()
+		with.arrays = k.arrays.duplicate()
+		with.arrays[Mesh.ARRAY_INDEX] = PackedInt32Array(range((k.arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()))
+		k = with
+	if again:
+		if _kept_indexed.size() > 3000:
+			_kept_indexed.clear()
+		_kept_indexed[id] = k
+	return k
+
 func _collect(node: Node, xf: Transform3D, groups: Dictionary, order: Array, to_free: Array, chunk_size: float) -> void:
 	for c in node.get_children():
 		if c.has_meta("dyn") or c.has_meta("keep"):
@@ -1952,19 +2012,28 @@ func _collect(node: Node, xf: Transform3D, groups: Dictionary, order: Array, to_
 		if c is MeshInstance3D and (c as MeshInstance3D).mesh != null:
 			var mi: MeshInstance3D = c
 			var mat: Material = mi.material_override
+			var tone := PlainPaint.tone(mat)
 			var kind := "A" if mi.mesh is ArrayMesh else ("B" if mi.mesh == _unit_box and mat is ShaderMaterial else "P")   # facades: boxes get wall coordinates
 			var ck := "0"
 			if chunk_size > 0.0:
 				ck = "%d_%d" % [int(floor(cxf.origin.x / chunk_size)), int(floor(cxf.origin.z / chunk_size))]
-			var key := "%d:%s:%s" % [mat.get_instance_id() if mat != null else 0, kind, ck]
+			var key := "%d:%s:%s" % [mat.get_instance_id() if mat != null else 0, kind, ck] if tone.a < 0.0 else "paint:" + ck
 			if not groups.has(key):
 				var st := SurfaceTool.new()
 				st.begin(Mesh.PRIMITIVE_TRIANGLES)
 				groups[key] = {"st": st, "mat": mat, "nodes": [], "count": 0, "chunk": ck, "parts": []}
+				if tone.a >= 0.0:
+					groups[key]["mat"] = PlainPaint.material()
+					groups[key]["runs"] = []
 				order.append(key)
 			var g: Dictionary = groups[key]
 			var cmesh := _canonical_mesh(mi.mesh)
-			(g["st"] as SurfaceTool).append_from(cmesh, 0, cxf)
+			if tone.a < 0.0:
+				(g["st"] as SurfaceTool).append_from(_in_memory(cmesh), 0, cxf)
+			else:
+				var piece := _indexed(cmesh)
+				(g["st"] as SurfaceTool).append_from(piece, 0, cxf)
+				g["runs"].append([(piece.arrays[Mesh.ARRAY_VERTEX] as PackedVector3Array).size(), tone])
 			if far_on and (chunk_size <= 0.0 or not (cmesh is ArrayMesh)):
 				_far_tmp.append([cmesh, mat, cxf])
 			if mat is ShaderMaterial:

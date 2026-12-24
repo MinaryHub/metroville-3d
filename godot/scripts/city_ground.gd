@@ -45,6 +45,7 @@ var _since := 0.0             # seconds since the first undrawn change
 var _quiet := 0.0             # seconds since the latest change
 var _job := {}
 var _buf := PackedFloat32Array()
+var _sent := -1               # frame of the first write; the same data goes in once more after it (see _finish)
 
 func setup(sim: CitySimulation, mats: Array, size_px: int) -> void:
 	_sim = sim
@@ -96,11 +97,20 @@ func rebuild_now() -> void:
 	_dirty = false
 	_begin()
 	_step(1 << 40)
+	_show()
 
 func busy() -> bool:
-	return _dirty or not _job.is_empty()
+	return _dirty or not _job.is_empty() or _sent >= 0
 
 func _process(delta: float) -> void:
+	if _sent >= 0:
+		if Engine.get_frames_drawn() > _sent:
+			_sent = -1
+			if _mm.instance_count > 0:
+				_mm.buffer = _buf
+			_buf = PackedFloat32Array()
+			_show()
+		return
 	if not _job.is_empty():
 		_step(900)
 		return
@@ -130,6 +140,7 @@ func _begin() -> void:
 		s *= 1.5
 	s = minf(s, TerrainField.WORLD_SIZE)
 	var mid := ((lo + hi) * 0.5 / 128.0).round() * 128.0
+	_sent = -1
 	_job = {"o": mid - Vector2(s, s) * 0.5, "s": s, "bi": 0, "ri": 0, "segs": _sim.roads.segments.keys(), "n": 0}
 	_buf = PackedFloat32Array()
 
@@ -200,14 +211,18 @@ func _finish() -> void:
 	var n: int = _job["n"]
 	origin = _job["o"]
 	span = _job["s"]
+	_job = {}
 	if _mm.instance_count != n:
 		_mm.instance_count = n
 	if n > 0:
 		_mm.buffer = _buf
-	_buf = PackedFloat32Array()
-	_job = {}
+	# With temporal anti-aliasing on, the engine keeps two copies of every such buffer and writes them in turn, frame by
+	# frame, but 2D drawing only ever reads the first. So the data is written in two frames, and drawn after the second.
+	_sent = Engine.get_frames_drawn()
+
+func _show() -> void:
 	var k := float(_vp.size.x) / span
 	_node.transform = Transform2D(Vector2(k, 0), Vector2(0, k), -origin * k)
 	_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	for mt in _mats:
-		(mt as ShaderMaterial).set_shader_parameter("city_rect", Vector4(origin.x, origin.y, span, 1.0 if n > 0 else 0.0))
+		(mt as ShaderMaterial).set_shader_parameter("city_rect", Vector4(origin.x, origin.y, span, 1.0 if _mm.instance_count > 0 else 0.0))

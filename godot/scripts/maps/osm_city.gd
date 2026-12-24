@@ -189,6 +189,10 @@ static func build_roads(sim: CitySimulation, tools: CityAITools, min_local_len: 
 # road to the nearest street of the main network
 static var _main_segs: Dictionary = {}
 
+# Is this street part of the city's own network (not a piece that nothing joins to it)?
+static func on_main(seg_id: int) -> bool:
+	return _main_segs.is_empty() or _main_segs.has(seg_id)
+
 static func _join_islands(sim: CitySimulation) -> int:
 	var joined := 0
 	for _round in range(4):
@@ -324,6 +328,7 @@ static func _near_kind(x: float, y: float, kinds: Array, r: float) -> bool:
 # per_unit: site area (m²) per complex unit (denser cities build more blocks on a site)
 static func place_complexes(sim: CitySimulation, per_unit: float = 30000.0) -> int:
 	var placed := 0
+	sim.site_slack = 8.0
 	for l in data().get("landuse", []):
 		if str(l[0]) != "apartments" or not in_city(float(l[3]), float(l[4])):
 			continue
@@ -368,6 +373,7 @@ static func place_complexes(sim: CitySimulation, per_unit: float = 30000.0) -> i
 				var b: Dictionary = sim.buildings[sim.buildings.size() - 1]
 				if nm != "":
 					b["name"] = nm if units == 1 else "%s %d단지" % [nm, got]
+	sim.site_slack = 0.0
 	return placed
 
 # ---------------------------------------------------------------------------
@@ -390,7 +396,7 @@ static func zone_from_landuse(sim: CitySimulation, rule: Callable = Callable()) 
 		var y := TerrainField.WORLD_CENTER - cp.z
 		if not in_city(x, y):
 			continue
-		if not _main_segs.is_empty() and not _main_segs.has(int(cell["seg_id"])):
+		if not on_main(int(cell["seg_id"])):
 			continue      # a street piece cut off from the city network: no utilities, nothing to build
 		var seg: Dictionary = sim.roads.segments.get(int(cell["seg_id"]), {})
 		var arterial := not seg.is_empty() and int(seg["type"]) != RoadNetwork.RoadType.TWO_LANE
@@ -401,7 +407,7 @@ static func zone_from_landuse(sim: CitySimulation, rule: Callable = Callable()) 
 		if rule.is_valid():
 			z = int(rule.call(kind, arterial, x, y, h))
 			if z != ZoneGrid.Zone.NONE:
-				cell["zone"] = z
+				sim.zones.set_cell_zone(cell, z)
 				count[z] = int(count.get(z, 0)) + 1
 			continue
 		match kind:
@@ -424,7 +430,7 @@ static func zone_from_landuse(sim: CitySimulation, rule: Callable = Callable()) 
 				elif _near_kind(x, y, ["residential", "apartments", "commercial", "retail"], 70.0):
 					z = ZoneGrid.Zone.RES_LOW if h < 0.8 else ZoneGrid.Zone.RES_MID
 		if z != ZoneGrid.Zone.NONE:
-			cell["zone"] = z
+			sim.zones.set_cell_zone(cell, z)
 			count[z] = int(count.get(z, 0)) + 1
 	sim.zones.version += 1
 	return count

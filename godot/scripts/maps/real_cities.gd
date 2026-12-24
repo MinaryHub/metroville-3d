@@ -259,14 +259,16 @@ static func motorway(sim: CitySimulation, pts: Array, rtype: int, force_elev: in
 static func place_on_city_street(sim: CitySimulation, tools: CityAITools, t: String, x: float, y: float) -> Dictionary:
 	var out := {}
 	for off in [Vector2.ZERO, Vector2(90, 0), Vector2(-90, 0), Vector2(0, 90), Vector2(0, -90), Vector2(160, 160), Vector2(-160, -160), Vector2(160, -160), Vector2(-160, 160)]:
+		var mark := sim.util.next_id
 		out = tools.execute("place_building", {"type": t, "x": x + off.x, "y": y + off.y})
 		if not out.get("ok", false):
 			continue
 		var b := sim.get_building(int(out.get("building_id", -1)))
 		var acc := sim.util.access_of(sim, b)
-		if acc.is_empty() or sim.roads.segments.get(int(acc[0]), {}).get("regional", false):
+		if acc.is_empty() or sim.roads.segments.get(int(acc[0]), {}).get("regional", false) or not OsmCity.on_main(int(acc[0])):
+			sim.util.take_back(mark)
 			sim.bulldoze_by_id(int(b["id"]))
-			out = {"ok": false, "error": "고속도로변"}
+			out = {"ok": false, "error": "고속도로변·끊긴 길"}
 			continue
 		return out
 	return out
@@ -302,7 +304,7 @@ static func fill_gaps(sim: CitySimulation, tools: CityAITools, svc: String, want
 				if picks.size() >= cap - placed:
 					break
 		for p in picks:
-			var out := tools.execute("place_building", {"type": svc, "x": p.x - TerrainField.WORLD_CENTER, "y": TerrainField.WORLD_CENTER - p.z})
+			var out := place_on_city_street(sim, tools, svc, p.x - TerrainField.WORLD_CENTER, TerrainField.WORLD_CENTER - p.z)
 			if out.get("ok", false):
 				placed += 1
 		spacing *= 0.7

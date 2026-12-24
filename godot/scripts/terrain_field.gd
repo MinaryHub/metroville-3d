@@ -359,8 +359,27 @@ static func _build_row(r: int) -> void:
 # map's grid and are re-applied from the buildings when a city loads; reset_edits() restores the map.
 static var _grid_orig := PackedFloat32Array()
 static var tex_dirty := false
+# While this is a Dictionary, edits to the ground note the old height of every grid point they change (UndoStack)
+static var journal: Variant = null
 
-# keep(x, z) -> true leaves that grid point alone (ground under existing roads)
+static func _note(i: int) -> void:
+	if journal != null and not (journal as Dictionary).has(i):
+		(journal as Dictionary)[i] = _grid[i]
+
+static func heights_at(points: Array) -> Dictionary:
+	var out := {}
+	for i in points:
+		out[i] = _grid[i]
+	return out
+
+static func put_heights(heights: Dictionary) -> void:
+	if heights.is_empty():
+		return
+	for i in heights.keys():
+		_grid[i] = heights[i]
+	tex_dirty = true
+
+# keep(x, z, metres outside the pad) -> 1: this grid point may sink but not rise, 2: leave it alone, 0: free
 static func level_rect(center: Vector3, yaw: float, w: float, d: float, target: float, margin: float = 24.0, keep: Callable = Callable()) -> void:
 	ensure_grid()
 	if _grid_orig.is_empty():
@@ -384,10 +403,12 @@ static func level_rect(center: Vector3, yaw: float, w: float, d: float, target: 
 			var i := gz * GRID_N + gx
 			if _grid[i] < WATER_LEVEL:
 				continue
-			if out > 0.0 and keep.is_valid() and keep.call(float(gx) * GRID_STEP, float(gz) * GRID_STEP):
+			var held := int(keep.call(float(gx) * GRID_STEP, float(gz) * GRID_STEP, out)) if keep.is_valid() else 0
+			if held == 2:
 				continue
-			var t := _sstep(out / margin)
-			_grid[i] = lerpf(target, _grid[i], t)
+			_note(i)
+			var y := lerpf(target, _grid[i], _sstep(out / margin))
+			_grid[i] = minf(_grid[i], y) if held == 1 else y
 	tex_dirty = true
 
 static func reset_edits() -> void:
@@ -658,81 +679,152 @@ static func chunk_height_range(cx0: float, cz0: float, size: float) -> Vector2:
 			hi = maxf(hi, hh)
 	return Vector2(lo, hi)
 
-# Low-poly cosmetic terrain ring outside the playable map (no gameplay), analytic heights
-static func build_outer_ring(step: float = 256.0, extent: float = 16384.0) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var lo := -extent
-	var hi := WORLD_SIZE + extent
-	var n := int((hi - lo) / step)
+# Low-poly cosmetic terrain outside the playable map (no gameplay), analytic heights: the eight squares round it, each a mesh
+# of its own, so that those out of sight are not drawn
+static func build_outer_ring(step: float = 256.0) -> Array:
+	var m := int(WORLD_SIZE / step)      # cells along a square
+	var w := m * 3 + 1
 	var hgt := PackedFloat32Array()
-	hgt.resize((n + 1) * (n + 1))
-	for gz in range(n + 1):
-		for gx in range(n + 1):
-			var x := lo + float(gx) * step
-			var z := lo + float(gz) * step
+	hgt.resize(w * w)
+	for gz in range(w):
+		for gx in range(w):
+			if mini(gx, gz) > m + 1 and maxi(gx, gz) < m * 2 - 1:
+				continue                 # (well inside the map)
+			var x := float(gx - m) * step
+			var z := float(gz - m) * step
 			var hh := analytic_height(x, z)
 			# beyond the map the land keeps rising into distant ranges, except the open sea in the south-west
 			var outside := maxf(maxf(-x, x - WORLD_SIZE), maxf(-z, z - WORLD_SIZE))
 			if outside > 0.0 and hh > WATER_LEVEL + 2.0:
 				hh += _sstep(outside / 6000.0) * 160.0
-			hgt[gz * (n + 1) + gx] = hh - (0.6 if outside <= 0.0 else 0.0)
-	for gz in range(n):
-		for gx in range(n):
-			var x0 := lo + float(gx) * step
-			var z0 := lo + float(gz) * step
-			if x0 >= 0.0 and z0 >= 0.0 and x0 + step <= WORLD_SIZE and z0 + step <= WORLD_SIZE:
-				continue
-			var p := [Vector3(x0, hgt[gz * (n + 1) + gx], z0), Vector3(x0 + step, hgt[gz * (n + 1) + gx + 1], z0),
-				Vector3(x0, hgt[(gz + 1) * (n + 1) + gx], z0 + step), Vector3(x0 + step, hgt[(gz + 1) * (n + 1) + gx + 1], z0 + step)]
-			for v in [p[0], p[1], p[2], p[1], p[3], p[2]]:
-				st.add_vertex(v)
-	st.generate_normals()
-	return st.commit()
+			hgt[gz * w + gx] = hh - (0.6 if outside <= 0.0 else 0.0)
+	var idx := PackedInt32Array()
+	for gz in range(m):
+		for gx in range(m):
+			var i := gz * (m + 1) + gx
+			idx.append_array([i, i + 1, i + m + 1, i + 1, i + m + 2, i + m + 1])
+	var out: Array = []
+	for sq in range(9):
+		if sq == 4:
+			continue
+		var verts := PackedVector3Array()
+		var nrm := PackedVector3Array()
+		for gz in range(sq / 3 * m, sq / 3 * m + m + 1):
+			for gx in range(sq % 3 * m, sq % 3 * m + m + 1):
+				var i := gz * w + gx
+				verts.append(Vector3(float(gx - m) * step, hgt[i], float(gz - m) * step))
+				nrm.append(Vector3(hgt[i - mini(gx, 1)] - hgt[i + mini(w - 1 - gx, 1)], 2.0 * step,
+					hgt[i - w * mini(gz, 1)] - hgt[i + w * mini(w - 1 - gz, 1)]).normalized())
+		out.append(_mesh_of(verts, nrm, PackedColorArray(), idx))
+	return out
 
-# Water surface from the grid: 32 m cells in open water, subdivided to 16 m along shorelines.
-# Vertex colour R = normalised depth.
-static func _wd(gx: int, gz: int) -> float:
-	return clampf((_wet_level - grid_height(gx, gz)) / 9.0, 0.0, 1.0)
+static func _mesh_of(verts: PackedVector3Array, nrm: PackedVector3Array, col: PackedColorArray, idx: PackedInt32Array) -> ArrayMesh:
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = nrm
+	if not col.is_empty():
+		arrays[Mesh.ARRAY_COLOR] = col
+	arrays[Mesh.ARRAY_INDEX] = idx
+	var am := ArrayMesh.new()
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return am
 
-static func _water_quad(st: SurfaceTool, gx: int, gz: int, span: int) -> void:
-	var d := [_wd(gx, gz), _wd(gx + span, gz), _wd(gx, gz + span), _wd(gx + span, gz + span)]
-	if d[0] <= 0.001 and d[1] <= 0.001 and d[2] <= 0.001 and d[3] <= 0.001:
-		return
-	var x0 := float(gx) * GRID_STEP
-	var z0 := float(gz) * GRID_STEP
-	var s := float(span) * GRID_STEP
-	var v := [Vector3(x0, WATER_LEVEL, z0), Vector3(x0 + s, WATER_LEVEL, z0), Vector3(x0, WATER_LEVEL, z0 + s), Vector3(x0 + s, WATER_LEVEL, z0 + s)]
-	for k in [0, 1, 2, 1, 3, 2]:
-		st.set_normal(Vector3.UP)
-		st.set_color(Color(d[k], 0, 0, 1))
-		st.add_vertex(v[k])
+# Water surface from the grid: large cells in open water, 16 m along the shore lines. Vertex colour R = normalised depth.
+# extra > 0 builds the flood-plain layer: every cell lower than WATER_LEVEL + extra (shown when the river rises).
+# shelf: shallower than this, the large cells are only for an even bed (phones read the depth off the vertices).
+# Made in squares of WATER_PART cells, so that those out of sight are not drawn
+const WATER_PART := 256
 
-static var _wet_level: float = WATER_LEVEL
-
-# extra > 0 builds the flood-plain layer: every cell lower than WATER_LEVEL + extra (shown when the river rises)
-static func build_water_mesh(step_cells: int = 2, extra: float = 0.0) -> ArrayMesh:
+static func build_water(step_cells: int = 2, extra: float = 0.0, shelf: float = 0.0) -> Array:
 	ensure_grid()
-	_wet_level = WATER_LEVEL + extra
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var level := WATER_LEVEL + extra
 	var n := (GRID_N - 1) / step_cells
-	for gz in range(n):
-		for gx in range(n):
-			var bx := gx * step_cells
-			var bz := gz * step_cells
-			var wet := 0
-			for oz in range(step_cells + 1):
-				for ox in range(step_cells + 1):
-					if grid_height(bx + ox, bz + oz) < _wet_level:
-						wet += 1
-			if wet == 0:
+	# how many of the grid points of a block (its edges included) are under water
+	var wet := PackedInt32Array()        # (+ 1000 for each that is not under the shelf)
+	wet.resize(n * n)
+	var i := -1
+	for gz in range(GRID_N):
+		var bz := gz / step_cells
+		var edge_z := gz % step_cells == 0
+		for gx in range(GRID_N):
+			i += 1
+			if _grid[i] >= level:
 				continue
-			if wet == (step_cells + 1) * (step_cells + 1):
-				_water_quad(st, bx, bz, step_cells)
-			else:
-				for oz in range(step_cells):
-					for ox in range(step_cells):
-						_water_quad(st, bx + ox, bz + oz, 1)
-	_wet_level = WATER_LEVEL
-	return st.commit()
+			var add := 1 if _grid[i] < level - shelf else 1001
+			var bx := gx / step_cells
+			var edge_x := gx % step_cells == 0
+			if bz < n:
+				if bx < n:
+					wet[bz * n + bx] += add
+				if edge_x and bx > 0:
+					wet[bz * n + bx - 1] += add
+			if edge_z and bz > 0:
+				if bx < n:
+					wet[(bz - 1) * n + bx] += add
+				if edge_x and bx > 0:
+					wet[(bz - 1) * n + bx - 1] += add
+	var full := (step_cells + 1) * (step_cells + 1)
+	var part := WATER_PART / step_cells
+	var out: Array = []
+	var seen := PackedInt32Array()       # grid point -> its vertex in the part under way
+	seen.resize(GRID_N * GRID_N)
+	for pz in range(n / part):
+		for px in range(n / part):
+			var verts := PackedVector3Array()
+			var col := PackedColorArray()
+			var idx := PackedInt32Array()
+			var tag := (out.size() + 1) << 18
+			for bz in range(pz * part, pz * part + part):
+				for bx in range(px * part, px * part + part):
+					var c := wet[bz * n + bx]
+					if c == 0:
+						continue
+					if c == full or (c % 1000 == full and _even_bed(bx * step_cells, bz * step_cells, step_cells)):
+						_water_quad(bx * step_cells, bz * step_cells, step_cells, level, tag, seen, verts, col, idx)
+						continue
+					for oz in range(step_cells):
+						for ox in range(step_cells):
+							_water_quad(bx * step_cells + ox, bz * step_cells + oz, 1, level, tag, seen, verts, col, idx)
+			if not idx.is_empty():
+				var nrm := PackedVector3Array()
+				nrm.resize(verts.size())
+				nrm.fill(Vector3.UP)
+				out.append(_mesh_of(verts, nrm, col, idx))
+	return out
+
+# Is the ground of a block close to what its four corners alone would give?
+static func _even_bed(gx: int, gz: int, span: int) -> bool:
+	var i := gz * GRID_N + gx
+	var h0 := _grid[i]
+	var hx := (_grid[i + span] - h0) / float(span)
+	var hz := (_grid[i + span * GRID_N] - h0) / float(span)
+	var twist := (_grid[i + span * GRID_N + span] - h0) / float(span * span) - (hx + hz) / float(span)
+	for oz in range(span + 1):
+		for ox in range(span + 1):
+			if absf(_grid[i + oz * GRID_N + ox] - h0 - hx * float(ox) - hz * float(oz) - twist * float(ox * oz)) > 0.7:
+				return false
+	return true
+
+static func _water_quad(gx: int, gz: int, span: int, level: float, tag: int, seen: PackedInt32Array, verts: PackedVector3Array, col: PackedColorArray, idx: PackedInt32Array) -> void:
+	var i := gz * GRID_N + gx
+	var at := [i, i + span, i + span * GRID_N, i + span * GRID_N + span]
+	var dry := level - 0.009
+	if _grid[at[0]] >= dry and _grid[at[1]] >= dry and _grid[at[2]] >= dry and _grid[at[3]] >= dry:
+		return
+	var v := [0, 0, 0, 0]
+	for k in range(4):
+		var g: int = at[k]
+		if seen[g] < tag or seen[g] >= tag + (1 << 18):
+			seen[g] = tag + verts.size()
+			var x := gx + (span if k & 1 else 0)
+			var z := gz + (span if k > 1 else 0)
+			verts.append(Vector3(float(x) * GRID_STEP, WATER_LEVEL, float(z) * GRID_STEP))
+			# the depth over the ground as the shaders round it off (smooth_h)
+			var h := _grid[g]
+			if x > 0 and z > 0 and x < GRID_N - 1 and z < GRID_N - 1:
+				h = h * 0.5625 + (_grid[g - 1] + _grid[g + 1] + _grid[g - GRID_N] + _grid[g + GRID_N]) * 0.09375 \
+					+ (_grid[g - GRID_N - 1] + _grid[g - GRID_N + 1] + _grid[g + GRID_N - 1] + _grid[g + GRID_N + 1]) * 0.015625
+			col.append(Color(clampf((level - h) / 9.0, 0.0, 1.0), 0.0, 0.0, 1.0))
+		v[k] = seen[g] - tag
+	idx.append_array([v[0], v[1], v[2], v[1], v[3], v[2]])

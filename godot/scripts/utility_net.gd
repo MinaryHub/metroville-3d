@@ -71,7 +71,7 @@ func to_dict() -> Dictionary:
 	var out: Array = []
 	for l in lines:
 		out.append([l["id"], l["kind"], l["a"].x, l["a"].y, l["a"].z, l["b"].x, l["b"].y, l["b"].z])
-	return {"next_id": next_id, "lines": out}
+	return {"next_id": next_id, "lines": out, "swept": true}
 
 func from_dict(d: Dictionary) -> void:
 	clear()
@@ -104,6 +104,20 @@ func remove_line(id: int) -> bool:
 			_sig = ""
 			return true
 	return false
+
+# Takes back the lines laid since next_id was `from_id` (they led to a site that was given up)
+func take_back(from_id: int) -> void:
+	var kept := lines.filter(func(l): return int(l["id"]) < from_id)
+	if kept.size() < lines.size():
+		lines = kept
+		lines_version += 1
+		_sig = ""
+
+# Saves before v2.0: the real cities were full of lines to such sites, each with a pylon and an upkeep of its own
+func sweep(sim: CitySimulation) -> void:
+	lines = lines.filter(func(l): return not endpoint_target(sim, l["a"], l["kind"]) in ["", "line"])
+	lines_version += 1
+	_sig = ""
 
 # Nearest line to a point (for bulldozing), {} if none within r
 func line_near(p: Vector3, r: float) -> Dictionary:

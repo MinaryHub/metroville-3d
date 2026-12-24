@@ -320,7 +320,7 @@ func _sync_provider_ui() -> void:
 	_f_key.text = c.api_key
 	var p: Dictionary = LlmClient.PROVIDERS[c.provider]
 	_key_hint.text = ("키 발급: " + p["key_url"]) if p["key_url"] != "" else "OpenAI 호환(chat/completions + tool calling) 서버 주소를 입력하세요. 키가 필요 없으면 비워 두세요."
-	_sub.text = "%s와(과) 대화하며 도시를 만드세요. 예) \"강 서쪽에 주거지 만들고 학교 지어 줘\"" % c.display_name()
+	_sub.text = "%s 대화하며 도시를 만드세요. 예) \"강 서쪽에 주거지 만들고 학교 지어 줘\"" % Josa.on(c.display_name(), "과/와")
 
 func _fetch_models() -> void:
 	if agent.busy or agent.client.is_busy_request():

@@ -36,6 +36,7 @@ var _view_box: SubViewportContainer
 var _view_root: Node3D
 var _view_disc: MeshInstance3D
 var _view_key := ""
+var _view_fit := Vector2(100, 40)      # radius of the site, height of the model
 # achievements
 var _aw_grid: GridContainer
 var _aw_head: Label
@@ -61,6 +62,7 @@ var _pts_btn: Button
 var _tips: Array = []
 var _tips_sig := ""
 var _next_scan := 0
+var _pill_bad := -1
 # banners
 var _ban: PanelContainer
 var _ban_icon: UiIcons
@@ -97,7 +99,7 @@ static func grade_color(g: String) -> Color:
 # Little helpers
 # ---------------------------------------------------------------------------------------------------------------
 func _fs(px: int) -> int:
-	return px + (2 if hud.compact else 0)
+	return px + (4 if hud.compact else 0)
 
 func _lbl(text: String, px: int, col: Color = Color.WHITE, wrap: bool = false) -> Label:
 	var l := hud._label(text, _fs(px), col)
@@ -219,6 +221,8 @@ func open(t: int) -> void:
 # As large as the screen allows (called by the HUD whenever its size changes)
 func fit(vp: Vector2) -> void:
 	var sz := Vector2(minf(1010.0, vp.x - 24.0), minf(624.0, vp.y - 24.0))
+	if hud.compact:   # the whole screen: half-covered buttons behind it only confuse
+		sz = Vector2(minf(1560.0, vp.x - 12.0), vp.y - 12.0)
 	window.offset_left = -sz.x * 0.5; window.offset_right = sz.x * 0.5
 	window.offset_top = -sz.y * 0.5; window.offset_bottom = sz.y * 0.5
 
@@ -304,7 +308,7 @@ func _plan_card(id: String, col: Color) -> Button:
 	var opened := int(n[1]) == 0 or CityGrowth.has(sim, CityGrowth.node_at(n[0], int(n[1]) - 1))
 	var b := Button.new()
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(150, 84)
+	b.custom_minimum_size = Vector2(150, 98 if hud.compact else 84)
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b.clip_contents = true
 	var bg := Color(col.r * 0.30, col.g * 0.30, col.b * 0.30, 0.96) if owned else (Color(0.13, 0.19, 0.27) if opened else Color(0.075, 0.105, 0.155))
@@ -381,6 +385,7 @@ func _page_grand() -> Control:
 	_view_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_view_box.custom_minimum_size.y = 120
 	_view_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_view_box.resized.connect(_aim_view)
 	right.add_child(_view_box)
 	_gp_side = VBoxContainer.new()
 	_gp_side.add_theme_constant_override("separation", 6)
@@ -570,16 +575,28 @@ func _show_model(t: String, b: Dictionary) -> void:
 	bb.batch(holder)
 	_view_root.add_child(holder)
 	_view_root.rotation.y = 0.5
-	var disc_r := Vector2(sp["w"], sp["d"]).length() * 0.62
+	var r := Vector2(sp["w"], sp["d"]).length() * 0.5
+	var disc_r := r * 1.07
 	(_view_disc.mesh as CylinderMesh).top_radius = disc_r
 	(_view_disc.mesh as CylinderMesh).bottom_radius = disc_r
 	_view_disc.position.y = -0.62
 	var h := GrandModels.top_of(t)
-	var r := maxf(Vector2(sp["w"], sp["d"]).length() * 0.52, h * 0.56)
+	_view_fit = Vector2(r, h)
+	_aim_view()
+
+# As close as the frame allows: the sides, the near edge and the top of the turning site all stay in view
+func _aim_view() -> void:
+	if _view == null or _view_box.size.x < 40.0 or _view_box.size.y < 40.0:
+		return
+	var r := _view_fit.x
+	var h := _view_fit.y
 	var c := _view.get_node("Cam") as Camera3D
+	var tilt := remap(clampf(h / r, 0.25, 0.9), 0.25, 0.9, 0.52, 0.34)      # (wide, low sites are seen from higher up)
+	var half := tan(deg_to_rad(c.fov * 0.5))
+	var dist := maxf(r / sin(atan(half * _view_box.size.x / _view_box.size.y)),
+		maxf(r * cos(tilt) + (r * sin(tilt) + h * 0.4 * cos(tilt)) / half, h * 0.6 * (sin(tilt) + cos(tilt) / half)))
 	var at := Vector3(0, h * 0.40, 0)
-	c.position = at + Vector3(0, 0.36, 1.0).normalized() * r / sin(deg_to_rad(15.0)) * 0.98
-	c.look_at_from_position(c.position, at)
+	c.look_at_from_position(at + Vector3(0, sin(tilt), cos(tilt)) * dist * 1.04, at)
 
 class Turntable extends Node3D:
 	func _process(dt: float) -> void:
@@ -595,7 +612,7 @@ func _page_awards() -> Control:
 	_aw_head = _lbl("", 13, SkylinesHUD.TEXT_DIM)
 	vb.add_child(_aw_head)
 	_aw_grid = GridContainer.new()
-	_aw_grid.columns = 3
+	_aw_grid.columns = 4 if hud.compact else 3
 	_aw_grid.add_theme_constant_override("h_separation", 8)
 	_aw_grid.add_theme_constant_override("v_separation", 8)
 	vb.add_child(_scroll(_aw_grid))
@@ -880,8 +897,12 @@ func refresh_card() -> void:
 		var bad := 0
 		for t in _tips:
 			bad += int(float(t["sev"]) >= 56.0)
-		pill.text = "할 일 %d" % _tips.size() if not _tips.is_empty() else "도시 목표"
-		hud._style_btn(pill, Color(0.52, 0.26, 0.08, 0.95) if bad > 0 else Color(0.06, 0.24, 0.36, 0.95), 9)
+		var txt := "할 일 %d" % _tips.size() if not _tips.is_empty() else "도시 목표"
+		if pill.text != txt:
+			pill.text = txt
+		if int(bad > 0) != _pill_bad:      # (new styles are dear: only when the colour changes)
+			_pill_bad = int(bad > 0)
+			hud._style_btn(pill, Color(0.52, 0.26, 0.08, 0.95) if bad > 0 else Color(0.06, 0.24, 0.36, 0.95), 9)
 		return
 	var cur := int(sim.state["milestone"])
 	var pop := int(sim.state["population"])

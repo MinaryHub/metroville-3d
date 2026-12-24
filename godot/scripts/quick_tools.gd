@@ -357,7 +357,7 @@ func store_view(i: int) -> void:
 func go_view(i: int) -> void:
 	var v := saved_view(i)
 	if v.size() != 6:
-		hud.toast("저장한 시점 %d이(가) 없습니다 (Ctrl+%d로 저장)" % [i, i])
+		hud.toast("저장한 시점 %s 없습니다 (Ctrl+%d로 저장)" % [Josa.on(str(i), "이/가"), i])
 		return
 	main._stop_follow(false)
 	cam.fly_to(Vector3(v[0], v[1], v[2]), float(v[5]), float(v[3]), float(v[4]))
@@ -482,7 +482,7 @@ func open_ring(at: Vector2, held: bool = false) -> void:
 		if u.has("pos"):
 			var gp: Vector3 = u["pos"]
 			acts.append(["view", "가까이", func(): cam.fly_to(gp, maxf(cam.distance * 0.4, 90.0))])
-	acts.append(["eye", "찾기", open_finder])
+	acts.append(["search", "찾기", open_finder])
 	_show_ring(at, title, acts, held)
 
 func eyedropper_of(b: Dictionary) -> void:

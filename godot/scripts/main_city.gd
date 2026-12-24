@@ -18,11 +18,13 @@ var cam_attr: CameraAttributesPractical
 var probe: ReflectionProbe
 var _probe_timer: float = 0.0
 var _probe_dirty: bool = false
+var _probe_light := -1.0          # the light the reflections were taken in, and the light now
+var _light_now := 0.0
 var _quality: int = 2
 var _map_mode: bool = false
 var _cam_before_map: Array = []
 var _pending_tile := Vector2i(-1, -1)
-var flood_mi: MeshInstance3D
+var flood_water: Node3D
 var rain_fx: CPUParticles3D
 var _weather_t: float = 0.0
 var tutorial: Tutorial
@@ -571,8 +573,8 @@ func _update_weather(delta: float) -> void:
 	RenderingServer.global_shader_parameter_set("season", photo.season(sim.season_factors()))
 	RenderingServer.global_shader_parameter_set("city_glow", clampf(sim.perk("glow"), 0.0, 1.0))
 	var lvl: float = sim.state["flood_level"]
-	flood_mi.visible = lvl > 0.05
-	flood_mi.position.y = lvl - 0.03
+	flood_water.visible = lvl > 0.05
+	flood_water.position.y = lvl - 0.03
 	var rain: float = sim.state["rain"]
 	var cd := cam.current_distance()
 	var raining := rain > 0.15 and cd < 1500.0 and not (is_mobile() and _quality == 0)
@@ -1357,6 +1359,8 @@ func _process(delta: float) -> void:
 	if _probe_dirty and _probe_timer <= 0.0 and probe != null and probe.visible:
 		_probe_dirty = false
 		_probe_timer = 20.0
+		_probe_light = _light_now
+		probe.origin_offset = _open_spot(probe.position)
 		probe.max_distance = 2600.0 if probe.max_distance < 2600.0 else 2599.0
 	if _light_mode == LightPreset.AUTO:
 		_apply_lighting()
@@ -1816,7 +1820,7 @@ func _update_hover() -> void:
 				var col: Color = [Color(0.45, 0.75, 1.0, 0.45), Color(1.0, 0.35, 0.30, 0.45), Color(1.0, 0.85, 0.25, 0.45)][md]
 				renderer.show_brush(jp, 12.0, col)
 				var now := "신호등 운영 중" if sim.roads.is_signalized(jn) else "신호 없음"
-				hud.show_tooltip("교차로 신호: %s (%s)\n클릭: %s로 변경" % [RoadNetwork.SIG_MODE_NAMES[md], now, RoadNetwork.SIG_MODE_NAMES[(md + 1) % 3]], _mouse_pos)
+				hud.show_tooltip("교차로 신호: %s (%s)\n클릭: %s 변경" % [RoadNetwork.SIG_MODE_NAMES[md], now, Josa.on(RoadNetwork.SIG_MODE_NAMES[(md + 1) % 3], "으로/로")], _mouse_pos)
 			else:
 				renderer.hide_brush()
 				hud.show_tooltip("3갈래 이상 교차로 위에 커서를 올리세요", _mouse_pos)
@@ -2616,7 +2620,8 @@ func _long_press_tick() -> void:
 # Mouse pointer resting on something: outline it, and say what it is
 func _inspect_hover(delta: float) -> void:
 	if _pointer_is_touch or is_mobile() or _tool != "inspect" or _map_mode or _iso_mode != "" or quick.ring_open() or quick.find_open() \
-			or cam._dragging_pan or cam._dragging_orbit or cam.flying() or DisplayServer.get_name() == "headless":
+			or cam._dragging_pan or cam._dragging_orbit or cam.flying() or DisplayServer.get_name() == "headless" \
+			or (_shot_path != "" and _shot_hover == Vector3.INF):      # (no pointer in scripted screenshots)
 		if _hover_bid > 0:
 			_hover_bid = -1
 			renderer.clear_hover(sim)
@@ -2871,6 +2876,10 @@ func _apply_lighting() -> void:
 
 	var night := clampf((-elev + 6.0) / 18.0, 0.0, 1.0)
 	var sunset := clampf(1.0 - absf(elev - 8.0) / 16.0, 0.0, 1.0) * (1.0 - night)
+	_light_now = night + 0.5 * sunset
+	if absf(_light_now - _probe_light) > 0.24:      # dusk fell since the reflections were taken
+		_probe_dirty = true
+		_probe_timer = minf(_probe_timer, 5.0 if _light_mode == LightPreset.AUTO else 0.3)
 
 	sun_light.rotation_degrees = Vector3(-maxf(6.0, absf(elev)) if night < 0.99 else -40.0, azim, 0.0)
 	# Golden hour: warm sun against cool blue shade, not one brown wash over everything
@@ -3037,6 +3046,35 @@ func _setup_environment_and_sun() -> void:
 const CHUNK_SIZE: float = 1024.0
 const LOD_STEPS := [16.0, 32.0, 64.0]
 const LOD_RANGES := [[0.0, 2600.0], [2600.0, 6800.0], [6800.0, 0.0]]
+const BANK_RANGE := 1300.0
+const FAR_GROUND := 3000.0       # phones: from the camera to the middle of a square of 2 km
+
+func _add_pieces(nm: String, meshes: Array, mat: Material) -> Node3D:
+	var root := Node3D.new()
+	root.name = nm
+	for m in meshes:
+		var mi := MeshInstance3D.new()
+		mi.mesh = m
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(mi)
+	add_child(root)
+	return root
+
+func _add_ground(root: Node3D, mesh: Mesh, x0: float, z0: float, size: float, seen: Array) -> MeshInstance3D:
+	var hr := TerrainField.chunk_height_range(x0, z0, size)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = terrain_mat
+	mi.position = Vector3(x0 + size * 0.5, 0.0, z0 + size * 0.5)
+	mi.custom_aabb = AABB(Vector3(-size * 0.5, hr.x - 40.0, -size * 0.5), Vector3(size, hr.y - hr.x + 80.0, size))
+	mi.visibility_range_begin = seen[0]
+	mi.visibility_range_end = seen[1]
+	mi.visibility_range_begin_margin = 0.0
+	mi.visibility_range_end_margin = 0.0
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(mi)
+	return mi
 
 func _setup_terrain_and_water() -> void:
 	TerrainField.ensure_grid()
@@ -3058,62 +3096,50 @@ func _setup_terrain_and_water() -> void:
 	var terrain_root := Node3D.new()
 	terrain_root.name = "Terrain"
 	add_child(terrain_root)
-	var steps: Array = [32.0, 64.0] if is_mobile() else LOD_STEPS
-	var ranges: Array = [[0.0, 2600.0], [2600.0, 0.0]] if is_mobile() else LOD_RANGES
+	# (phones: two, the far one in squares of 2 km that stand in for the four fine ones below them)
+	var steps: Array = [32.0] if is_mobile() else LOD_STEPS
+	var ranges: Array = [[0.0, 0.0]] if is_mobile() else LOD_RANGES
+	var far_of: Dictionary = {}
+	if is_mobile():
+		var far_mesh := TerrainField.build_chunk_grid(CHUNK_SIZE * 2.0, 64.0)
+		for cz in range(int(TerrainField.WORLD_SIZE / CHUNK_SIZE) / 2):
+			for cx in range(int(TerrainField.WORLD_SIZE / CHUNK_SIZE) / 2):
+				far_of[Vector2i(cx, cz)] = _add_ground(terrain_root, far_mesh, float(cx) * CHUNK_SIZE * 2.0, float(cz) * CHUNK_SIZE * 2.0, CHUNK_SIZE * 2.0, [FAR_GROUND, 0.0])
 	var lod_meshes: Array = []
 	for st in steps:
 		lod_meshes.append(TerrainField.build_chunk_grid(CHUNK_SIZE, st))
+	# phones: the finer grid only for the kilometres with a river bank or a coast in them, and only close by
+	var bank_mesh: ArrayMesh = TerrainField.build_chunk_grid(CHUNK_SIZE, LOD_STEPS[0]) if is_mobile() else null
 	var n := int(TerrainField.WORLD_SIZE / CHUNK_SIZE)
 	for cz in range(n):
 		for cx in range(n):
 			var x0 := float(cx) * CHUNK_SIZE
 			var z0 := float(cz) * CHUNK_SIZE
 			var hr := TerrainField.chunk_height_range(x0, z0, CHUNK_SIZE)
-			for l in range(steps.size()):
-				var mi := MeshInstance3D.new()
-				mi.mesh = lod_meshes[l]
-				mi.material_override = terrain_mat
-				mi.position = Vector3(x0 + CHUNK_SIZE * 0.5, 0.0, z0 + CHUNK_SIZE * 0.5)
-				mi.custom_aabb = AABB(Vector3(-CHUNK_SIZE * 0.5, hr.x - 40.0, -CHUNK_SIZE * 0.5), Vector3(CHUNK_SIZE, hr.y - hr.x + 80.0, CHUNK_SIZE))
-				var rg: Array = ranges[l]
-				mi.visibility_range_begin = rg[0]
-				mi.visibility_range_end = rg[1]
-				mi.visibility_range_begin_margin = 0.0
-				mi.visibility_range_end_margin = 0.0
-				if l == steps.size() - 1 or is_mobile():
-					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				terrain_root.add_child(mi)
+			var bank := bank_mesh != null and hr.x < TerrainField.WATER_LEVEL and hr.y > TerrainField.WATER_LEVEL
+			for l in range(-1 if bank else 0, steps.size()):
+				var rg: Array = [0.0, BANK_RANGE] if l < 0 else (ranges[l] if not (bank and l == 0) else [BANK_RANGE, ranges[0][1]])
+				var mi := _add_ground(terrain_root, lod_meshes[l] if l >= 0 else bank_mesh, x0, z0, CHUNK_SIZE, rg)
+				if l < steps.size() - 1 and not is_mobile():
+					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+				if not far_of.is_empty():
+					mi.visibility_parent = mi.get_path_to(far_of[Vector2i(cx / 2, cz / 2)])
 
 	# Cosmetic distant land beyond the map edge
 	outer_mat = terrain_mat.duplicate()
 	outer_mat.set_shader_parameter("use_heightmap", false)
-	var outer := MeshInstance3D.new()
-	outer.name = "OuterLand"
-	outer.mesh = TerrainField.build_outer_ring()
-	outer.material_override = outer_mat
-	outer.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(outer)
+	_add_pieces("OuterLand", TerrainField.build_outer_ring(), outer_mat)
 
-	var w_mesh := TerrainField.build_water_mesh(4 if is_mobile() else 2)
 	water_mat = ShaderMaterial.new()
 	water_mat.shader = load("res://shaders/cities_water.gdshader")
 	water_mat.set_shader_parameter("ripple_tex", TextureKit.water_ripples())
 	water_mat.set_shader_parameter("swell_tex", TextureKit.water_swell())
 	water_mat.set_shader_parameter("height_tex", TerrainField.height_texture())
-	var water_mi := MeshInstance3D.new()
-	water_mi.name = "RiverAndSeaWater"
-	water_mi.mesh = w_mesh
-	water_mi.material_override = water_mat
-	water_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(water_mi)
+	var w_step := 4 if is_mobile() else 2
+	_add_pieces("RiverAndSeaWater", TerrainField.build_water(w_step, 0.0, 5.0 if is_mobile() else 0.0), water_mat)
 	# Flood-plain water layer: raised with the river during 장마/태풍 floods
-	flood_mi = MeshInstance3D.new()
-	flood_mi.name = "FloodWater"
-	flood_mi.mesh = TerrainField.build_water_mesh(4 if is_mobile() else 2, 3.6)
-	flood_mi.material_override = water_mat
-	flood_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	flood_mi.visible = false
-	add_child(flood_mi)
+	flood_water = _add_pieces("FloodWater", TerrainField.build_water(w_step, 3.6), water_mat)
+	flood_water.visible = false
 
 	# The sea beyond the map: a frame around it, so that nothing shows through at the river banks inside
 	var outer_sea := MeshInstance3D.new()
@@ -3637,6 +3663,23 @@ func _setup_reflection_probe() -> void:
 	probe.ambient_mode = ReflectionProbe.AMBIENT_DISABLED
 	add_child(probe)
 
+# Where the reflections are taken: a wall right next to that point would fill half of the sky that the river shows
+func _open_spot(from: Vector3) -> Vector3:
+	var best := Vector3.ZERO
+	var most := -INF
+	for i in range(25):
+		var o := Vector3(cos(float(i) * 2.4), 0.0, sin(float(i) * 2.4)) * 60.0 * sqrt(float(i))
+		var room := 260.0
+		for b in sim.buildings_near(from + o, 260.0):
+			var over: float = b["pos"].y + float(b["h"]) + 10.0 - from.y
+			if over > 0.0:
+				var gap: float = Vector2(b["pos"].x - from.x - o.x, b["pos"].z - from.z - o.z).length() - Vector2(float(b["w"]), float(b["d"])).length() * 0.5
+				room = minf(room, gap * 60.0 / maxf(over, 20.0))      # a tall one has to be further away
+		if room > most:
+			most = room
+			best = o
+	return best
+
 func _load_quality() -> int:
 	var cfg := ConfigFile.new()
 	if cfg.load(SETTINGS_PATH) == OK and cfg.has_section_key("graphics", "quality"):
@@ -3683,7 +3726,7 @@ func _auto_quality_tick(delta: float) -> void:
 	_auto_frames = 0
 	if fps < AUTO_Q_MIN_FPS and _quality > 0:
 		_apply_quality(_quality - 1, false)
-		hud.toast("프레임이 낮아(%.0f fps) 그래픽 품질을 '%s'(으)로 자동 조정했습니다. 설정에서 바꿀 수 있습니다." % [fps, QUALITY_NAMES[_quality]])
+		hud.toast("프레임이 낮아(%.0f fps) 그래픽 품질을 '%s'%s 자동 조정했습니다. 설정에서 바꿀 수 있습니다." % [fps, QUALITY_NAMES[_quality], Josa.pick(QUALITY_NAMES[_quality], "으로/로")])
 		return
 	_auto_q = false
 	_save_quality(_quality)
@@ -4603,12 +4646,12 @@ func _parse_cli_screenshot_args() -> void:
 				_set_infoview("landvalue")
 			"--preset=zoning":
 				hud.select_tool_external("zoning")
-			"--preset=grand", "--preset=wonders":
+			"--preset=grand", "--preset=wonders", "--preset=city", "--preset=news":
 				ShotPresets.apply(self, arg)
 			"--preset=photo":
 				ShotPresets.photo(self)
 			"--preset=fx":
-				ShotPresets.effect(self, OS.get_environment("MV_FX").split(":")[0], float(OS.get_environment("MV_FX").split(":")[1]))
+				ShotPresets.effect(self, OS.get_environment("MV_FX"))
 			"--preset=title", "--preset=titlenew", "--preset=titledaily", "--preset=titlescenario", "--preset=newcard":
 				ShotPresets.title(self, arg)
 			"--preset=goals0", "--preset=goals1", "--preset=goals2", "--preset=goals3", "--preset=goalscard", "--preset=goalsbanner":

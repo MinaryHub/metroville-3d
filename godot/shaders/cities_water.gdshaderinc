@@ -12,7 +12,6 @@ uniform sampler2D swell_tex : hint_normal, filter_linear_mipmap_anisotropic, rep
 varying vec3 v_world_pos;
 varying float v_depth;
 
-#ifndef LITE_GFX
 uniform sampler2D height_tex : filter_nearest, repeat_disable;
 uniform float grid_step = 16.0;
 uniform int grid_n = 1025;
@@ -33,7 +32,6 @@ float smooth_h(vec2 xz) {
 	}
 	return s;
 }
-#endif
 
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -42,7 +40,11 @@ void vertex() {
 
 void fragment() {
 	float depth = v_depth;
-#ifndef LITE_GFX
+#ifdef LITE_GFX
+	if (v_depth < 0.35) {      // the rounded shore line; the open water does not need it
+		depth = mix(clamp((v_world_pos.y - smooth_h(v_world_pos.xz)) / DEPTH_M, 0.0, 1.0), v_depth, smoothstep(0.22, 0.35, v_depth));
+	}
+#else
 	depth = clamp((v_world_pos.y - smooth_h(v_world_pos.xz)) / DEPTH_M, 0.0, 1.0);
 #endif
 	if (depth <= 0.004) {
@@ -75,13 +77,14 @@ void fragment() {
 	vec3 body = mix(shallow_color, deep_color, depth_t);
 	body = mix(shore_color, body, smoothstep(0.0, 0.09, depth));
 	body *= 1.0 + crest * 0.35;
-	body = mix(body, vec3(dot(body, vec3(0.30, 0.48, 0.22))) * vec3(0.55, 0.78, 1.0), 0.70 * city_night);
+	body = mix(body, vec3(dot(body, vec3(0.30, 0.48, 0.22))) * vec3(0.62, 0.66, 0.60), 0.85 * city_night);   // the moonlight itself is blue enough
 
 	float ndotv = clamp(dot(wn, v), 0.0, 1.0);
 	float fres = 0.03 + 0.97 * pow(1.0 - ndotv, 5.0);
 	vec3 rdir = reflect(-v, wn);
 	rdir.y = abs(rdir.y);
 	vec3 sky = c_sky(rdir);
+	sky = mix(sky, vec3(dot(sky, vec3(0.28, 0.44, 0.28))) * vec3(0.70, 0.90, 1.15), 0.6 * city_night);
 
 	// Sun (or moon) glitter path
 	vec3 hv = normalize(v + sun_dir);

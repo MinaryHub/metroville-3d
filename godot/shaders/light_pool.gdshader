@@ -32,7 +32,8 @@ void fragment() {
 		a = side * side * (3.0 - 2.0 * side) * (1.0 - UV.y) * (1.0 - UV.y) * smoothstep(0.0, 0.06, UV.y) * 0.9;
 	} else {
 		float r = clamp(1.0 - dot(UV, UV), 0.0, 1.0);
-		a = v_kind > 0.5 ? r * r * r * r * 2.2 : r * r * r;
+		// a wide faint skirt that runs into the next lamp's, brighter right under the lamp
+		a = v_kind > 0.5 ? r * r * r * r * 2.2 : r * r * (0.34 + 0.66 * r * r * r);
 	}
 	ALBEDO = light_color * (a * strength * smoothstep(0.12, 0.7, city_night));
 	ALPHA = 1.0;

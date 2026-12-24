@@ -312,8 +312,8 @@ void fragment() {
 		// 야간 경관 조명: tall walls washed from below, a line of light around the crown and up the corners
 		if (city_glow * city_night > 0.02 && wall_h > 26.0 && wall_w > 0.5) {
 			float pick = fract(seed * 2.37 + 0.13);
-			vec3 hue = 0.55 + 0.45 * cos(6.2831 * (vec3(0.0, 0.33, 0.67) + pick));
-			hue = mix(hue, vec3(1.0, 0.80, 0.52), step(0.55, fract(seed * 5.1)));
+			vec3 hue = pick < 0.38 ? vec3(1.0, 0.76, 0.46) : (pick < 0.56 ? vec3(1.0, 0.94, 0.84) : (pick < 0.72 ? vec3(0.38, 0.70, 1.0)
+				: (pick < 0.82 ? vec3(0.34, 0.96, 0.90) : (pick < 0.92 ? vec3(0.76, 0.46, 1.0) : vec3(1.0, 0.44, 0.58)))));
 			float top_m = wall_h - up_m;
 			float crown = smoothstep(0.5, 0.9, top_m) * (1.0 - smoothstep(1.9, 2.6, top_m)) + 0.45 * exp(-max(top_m - 1.8, 0.0) / 7.0);
 			float corner = (1.0 - smoothstep(0.35, 0.75, min(UV.x, 1.0 - UV.x) * wall_w)) * step(fract(seed * 3.7), 0.5);

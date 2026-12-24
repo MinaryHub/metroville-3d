@@ -20,12 +20,11 @@ func build(r: CityRenderer, rails: Array, stations: Array) -> void:
 		c.queue_free()
 	_path = PackedVector3Array()
 	_train_mm = null
-	var bed := SurfaceTool.new()
-	bed.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var steel := SurfaceTool.new()
-	steel.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var mast := SurfaceTool.new()
-	mast.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var solid := BoxTiles.new(4096.0)
+	var thin := BoxTiles.new(2048.0, BoxTiles.THIN)
+	var bed := r.B.mat_granite_dark
+	var steel := r.B.mat_aluminum
+	var mast := r.B.mat_concrete
 	var first := true
 	for rl in rails:
 		var poly: Array = rl[1]
@@ -62,31 +61,30 @@ func build(r: CityRenderer, rails: Array, stations: Array) -> void:
 			var hgt := maxf(0.8, mid.y - gnd + 0.6)
 			if mid.y - gnd > 4.0:
 				# bridge: deck and piers instead of a solid embankment
-				CityRenderer._st_cuboid(bed, Vector3(mid.x, mid.y - 0.6, mid.z), Vector3(4.2 * float(tracks) + 1.4, 1.2, seg_l + 0.4), yaw)
+				solid.cuboid(bed, Vector3(mid.x, mid.y - 0.6, mid.z), Vector3(4.2 * float(tracks) + 1.4, 1.2, seg_l + 0.4), yaw)
 				if i % 3 == 0:
-					CityRenderer._st_cuboid(mast, Vector3(mid.x, (mid.y + gnd) * 0.5 - 0.6, mid.z), Vector3(2.0, mid.y - gnd, 2.0), yaw)
+					solid.cuboid(mast, Vector3(mid.x, (mid.y + gnd) * 0.5 - 0.6, mid.z), Vector3(2.0, mid.y - gnd, 2.0), yaw)
 			else:
-				CityRenderer._st_cuboid(bed, Vector3(mid.x, mid.y - hgt * 0.5, mid.z), Vector3(4.2 * float(tracks) + 1.0, hgt, seg_l + 0.4), yaw)
+				solid.cuboid(bed, Vector3(mid.x, mid.y - hgt * 0.5, mid.z), Vector3(4.2 * float(tracks) + 1.0, hgt, seg_l + 0.4), yaw)
 			for t in range(tracks):
 				var off := (float(t) - float(tracks - 1) * 0.5) * 4.2
 				for sg in [-0.72, 0.72]:
 					var o: Vector3 = rt * (off + sg)
-					CityRenderer._st_beam(steel, p0 + o + Vector3(0, 0.15, 0), p1 + o + Vector3(0, 0.15, 0), 0.16)
+					thin.beam(steel, p0 + o + Vector3(0, 0.15, 0), p1 + o + Vector3(0, 0.15, 0), 0.16, BoxTiles.STRIP)
 			dist += seg_l
 			if first and int(dist / 60.0) != int((dist - seg_l) / 60.0):
 				var side := rt * (4.2 * float(tracks) * 0.5 + 1.0)
-				CityRenderer._st_beam(mast, p0 + side, p0 + side + Vector3(0, 7.5, 0), 0.3)
-				CityRenderer._st_beam(mast, p0 + side + Vector3(0, 7.2, 0), p0 - side * 0.9 + Vector3(0, 7.2, 0), 0.18)
+				thin.beam(mast, p0 + side, p0 + side + Vector3(0, 7.5, 0), 0.3)
+				thin.beam(mast, p0 + side + Vector3(0, 7.2, 0), p0 - side * 0.9 + Vector3(0, 7.2, 0), 0.18)
 			if i % 2 == 0:
 				r._clear_trees_circle(mid, 8.0)
 		if first:
 			_path = PackedVector3Array(pts)
 		first = false
 	for st in stations:
-		_station(r, bed, mast, RealCities.to_world(st[0], st[1]), str(st[2]))
-	CityRenderer._commit_st(self, bed, r.B.mat_granite_dark, "RailBed")
-	CityRenderer._commit_st(self, steel, r.B.mat_aluminum, "Rails")
-	CityRenderer._commit_st(self, mast, r.B.mat_concrete, "Catenary")
+		_station(r, solid, RealCities.to_world(st[0], st[1]), str(st[2]))
+	solid.commit(self, "RailBed")
+	thin.commit(self, "Rails", false)
 	_cum = PackedFloat32Array()
 	_cum.resize(_path.size())
 	_len = 0.0
@@ -108,7 +106,7 @@ func build(r: CityRenderer, rails: Array, stations: Array) -> void:
 	tmi.material_override = r._veh_mat
 	add_child(tmi)
 
-func _station(r: CityRenderer, bed: SurfaceTool, mast: SurfaceTool, sp: Vector2, sname: String) -> void:
+func _station(r: CityRenderer, solid: BoxTiles, sp: Vector2, sname: String) -> void:
 	if _path.size() < 3:
 		return
 	var best := 0
@@ -125,11 +123,11 @@ func _station(r: CityRenderer, bed: SurfaceTool, mast: SurfaceTool, sp: Vector2,
 	var yaw := atan2(nx.x, nx.z)
 	var rt := Vector3(-nx.z, 0, nx.x)
 	for s in [-1.0, 1.0]:
-		CityRenderer._st_cuboid(bed, c + rt * s * 6.6 + Vector3(0, 0.4, 0), Vector3(3.2, 1.0, 150.0), yaw)
-		CityRenderer._st_cuboid(mast, c + rt * s * 6.6 + Vector3(0, 4.6, 0), Vector3(3.6, 0.25, 120.0), yaw)
+		solid.cuboid(r.B.mat_granite_dark, c + rt * s * 6.6 + Vector3(0, 0.4, 0), Vector3(3.2, 1.0, 150.0), yaw)
+		solid.cuboid(r.B.mat_concrete, c + rt * s * 6.6 + Vector3(0, 4.6, 0), Vector3(3.6, 0.25, 120.0), yaw)
 	var house := c + rt * 17.0
 	house.y = TerrainField.sample_height(house.x, house.z)
-	CityRenderer._st_cuboid(mast, house + Vector3(0, 4.0, 0), Vector3(18.0, 8.0, 30.0), yaw)
+	solid.cuboid(r.B.mat_concrete, house + Vector3(0, 4.0, 0), Vector3(18.0, 8.0, 30.0), yaw)
 	var lb := Label3D.new()
 	lb.text = sname
 	lb.font_size = 96

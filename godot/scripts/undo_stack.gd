@@ -45,7 +45,7 @@ func is_open() -> bool:
 func begin(label: String, util: bool = false) -> void:
 	if not _cur.is_empty():
 		commit()
-	_cur = {"label": label, "segs": {}, "nodes": {}, "blds": {}, "cells": {}, "cost": 0,
+	_cur = {"label": label, "segs": {}, "nodes": {}, "blds": {}, "cells": {}, "ground": {}, "cost": 0,
 		"seg0": sim.roads._next_seg_id, "b0": sim._next_b_id, "util": sim.util.to_dict() if util else null,
 		"util_v": sim.util.lines_version}
 
@@ -86,7 +86,9 @@ func capture(rect: Rect2) -> void:
 func act(rect: Rect2, fn: Callable) -> Variant:
 	capture(rect)
 	var t0 := int(sim.state["treasury"])
+	TerrainField.journal = _cur.get("ground")
 	var res: Variant = fn.call()
+	TerrainField.journal = null
 	if not _cur.is_empty():
 		_cur["cost"] = int(_cur["cost"]) + t0 - int(sim.state["treasury"])
 	return res
@@ -181,6 +183,7 @@ func redo() -> String:
 func _mirror(t: Dictionary) -> Dictionary:
 	var net := sim.roads
 	var m := {"label": t["label"], "segs": {}, "nodes": {}, "blds": {}, "cells": {}, "cost": -int(t["cost"]),
+		"ground": TerrainField.heights_at((t["ground"] as Dictionary).keys()),
 		"util": sim.util.to_dict() if t["util"] != null else null, "util_v": -1, "new_segs": [], "new_blds": []}
 	for nid in (t["nodes"] as Dictionary).keys():
 		if net.nodes.has(nid):
@@ -266,6 +269,7 @@ func _apply(t: Dictionary) -> void:
 		sim._reclaim_near(saved)
 		sim._sig_q.clear()
 		sim._after_road_change(changed, [])
+	TerrainField.put_heights(t["ground"])
 	# 5. recorded buildings that are gone or relocated
 	for bid in (t["blds"] as Dictionary).keys():
 		var rec_b: Dictionary = t["blds"][bid]

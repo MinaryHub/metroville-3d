@@ -118,7 +118,7 @@ static func build(sim: CitySimulation) -> void:
 	for cell in sim.zones.cells.values():
 		var cp: Vector3 = cell["pos"]
 		if int(cell["zone"]) != ZoneGrid.Zone.NONE and rail_dist(cp.x - TerrainField.WORLD_CENTER, TerrainField.WORLD_CENTER - cp.z) < 18.0:
-			cell["zone"] = ZoneGrid.Zone.NONE
+			sim.zones.set_cell_zone(cell, ZoneGrid.Zone.NONE)
 	sim.end_batch()
 	sim._recompute_maps()
 	sim._revalidate_bus_lines()

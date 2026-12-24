@@ -16,11 +16,14 @@ void vertex() {
 	// wings beat for a while, then glide
 	float beat = smoothstep(-0.2, 0.5, sin(TIME * 0.7 + INSTANCE_CUSTOM.z * 11.0));
 	float flap = sin(TIME * 9.0 + INSTANCE_CUSTOM.z * 40.0) * 0.75 * beat + 0.16;
-	vec3 p = at + (fwd * VERTEX.z + side * VERTEX.x * cos(flap * 0.7) + vec3(0.0, 1.0, 0.0) * abs(VERTEX.x) * sin(flap)) * show;
+	float hand = max(abs(VERTEX.x) - 0.52, 0.0);       // the hand follows the arm a moment later
+	float lift = (abs(VERTEX.x) - hand) * sin(flap) + hand * sin(flap * 0.6 + sin(TIME * 9.0 + INSTANCE_CUSTOM.z * 40.0 - 1.1) * 0.7 * beat);
+	vec3 p = at + (fwd * VERTEX.z + side * VERTEX.x * cos(flap * 0.7) + vec3(0.0, 1.0, 0.0) * lift) * show;
 	VERTEX = (VIEW_MATRIX * vec4(p, 1.0)).xyz;
 	NORMAL = vec3(0.0, 0.0, 1.0);
 }
 
 void fragment() {
-	ALBEDO = tint * mix(1.0, 0.12, city_night) * (0.78 + 0.22 * UV.y);
+	vec3 col = mix(tint * (0.72 + 0.28 * UV.y), vec3(0.16, 0.17, 0.19), smoothstep(1.0, 1.25, UV.x));   // black tips
+	ALBEDO = col * mix(1.0, 0.12, city_night);
 }

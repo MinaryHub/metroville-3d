@@ -63,17 +63,17 @@ func test_traffic() -> void:
 		waits_sum += sim.signal_waits
 		n += 1
 	print("  1 day: cars=%d waiting avg=%.1f max=%d flow=%.2f wall_ms=%d" % [sim.vehicles.size(), float(waits_sum) / n, waits_max, sim.state["traffic_flow"], (Time.get_ticks_usec() - t0) / 1000])
-	# a queue: stopped cars on one approach sit at distinct positions
+	# a queue: stopped cars in one lane sit at distinct positions
 	var by_key := {}
 	for v in sim.vehicles:
-		if v.has("qslot"):
-			var k := "%d:%s" % [v["seg_id"], v["forward"]]
-			by_key[k] = (by_key.get(k, []) as Array) + [snappedf(float(v["t"]), 0.001)]
+		var c: TrafficFlow.Car = v.get("car")
+		if c != null and c.red and c.speed == 0.0:
+			by_key[c.key] = (by_key.get(c.key, []) as Array) + [snappedf(c.x, 0.1)]
 	var longest: Array = []
 	for k in by_key.keys():
 		if (by_key[k] as Array).size() > longest.size():
 			longest = by_key[k]
-	print("  longest queue t=%s" % [longest])
+	print("  longest queue x=%s" % [longest])
 	# one-way street
 	var sid := -1
 	for s in sim.roads.segments.values():

@@ -239,8 +239,10 @@ var districts := Districts.new()
 var util := UtilityNet.new()
 var fleet := ServiceFleet.new()
 var sig_clock: float = 0.0          # drives the traffic-signal phases
-var _sig_q: Dictionary = {}         # approach key -> [stopped cars, red-phase serial]
-var signal_waits: int = 0           # cars currently waiting at red lights
+var flow := TrafficFlow.new()       # moves the vehicles
+var signal_waits: int:              # cars currently waiting at red lights
+	get:
+		return TrafficFlow.waiting_at_red(vehicles)
 signal utility_changed
 var quiet: bool = false   # true while a preset city is being generated: its notices are not for the player
 var district_stats: Dictionary = {}   # district id -> {pop, jobs, buildings, happy, lv}
@@ -248,7 +250,6 @@ var district_stats: Dictionary = {}   # district id -> {pop, jobs, buildings, ha
 # they refresh every 4th frame and the renderer's smoothing hides it. INF radius = always exact (tests/headless).
 var pose_focus := Vector3.ZERO
 var pose_near_r2: float = INF
-var _pose_frame: int = 0
 var rng := RandomNumberGenerator.new()
 var _maps_buf: PackedFloat32Array = PackedFloat32Array()
 var _maps_new: PackedFloat32Array = PackedFloat32Array()   # being filled by _recompute_maps
@@ -429,6 +430,7 @@ func _clear_all() -> void:
 	quays.clear()
 	_next_quay_id = 1
 	vehicles.clear()
+	flow = TrafficFlow.new()
 	_traffic_segs.clear()
 	_nids_cache.clear()
 	_nids_sig = Vector2i(-1, -1)
@@ -1648,6 +1650,7 @@ func set_oneway(sid: int, ow: int) -> int:
 		return int(roads.segments[sid].get("oneway", 0))
 	state["treasury"] -= ONEWAY_COST
 	roads.set_oneway(sid, ow)
+	_rebuild_flow()
 	_revalidate_bus_lines()
 	roads_changed.emit()
 	return ow
@@ -1666,7 +1669,7 @@ func set_signal_mode(nid: int, mode: int) -> int:
 	if not roads.can_control_signal(nid):
 		return -1
 	roads.set_signal_mode(nid, clampi(mode, 0, 2))
-	_sig_q.clear()
+	_rebuild_flow()
 	roads_changed.emit()
 	return roads.signal_mode(nid)
 
@@ -2649,18 +2652,22 @@ func _respawn_buses() -> void:
 			continue
 		var segs: Array = l["segs"]
 		var n := _bus_count(l)
+		var halts := {}      # street -> metres from its start to the stop
+		for p in l["stops"]:
+			var on := roads.nearest_on_segments(p, 30.0)
+			if not on.is_empty():
+				halts[int(on["seg_id"])] = roads.distance_at(roads.segments[on["seg_id"]], on["t"])
 		for k in range(n):
 			var idx := int(float(k) / float(n) * float(segs.size())) % segs.size()
 			var sid: int = segs[idx]
 			if not roads.segments.has(sid):
 				continue
-			var v := {"id": _next_v_id, "is_truck": false, "color_idx": 0, "lane": -1, "bus_line": l["id"], "bus_color": l["color"],
+			var v := {"id": _next_v_id, "is_truck": false, "color_idx": 0, "lane": -1, "bus_line": l["id"], "bus_color": l["color"], "halts": halts,
 				"nodes": l["nodes"], "segs": segs, "idx": idx, "seg_id": sid,
 				"forward": roads.segments[sid]["start_id"] == l["nodes"][idx], "t": 0.0, "pos": Vector3.ZERO, "dir": Vector3.FORWARD}
 			_next_v_id += 1
-			var pose := roads.sample_lane_pose(roads.segments[sid], 0.0, v["forward"], -1)
-			v["pos"] = pose["pos"]
-			v["dir"] = pose["dir"]
+			flow.roads = roads
+			flow.put(v, 0.0, true)
 			buses.append(v)
 
 func _transit_changed() -> void:
@@ -4428,6 +4435,7 @@ func _tick(tick_dt: float) -> void:
 	state["resilience_score"] = snappedf(clampf((pow_m * 24.0 + wat_m * 18.0 + uhi_m * 18.0 + fl_m * 16.0 + float(state["traffic_flow"]) * 12.0 + fisc_m * 12.0), 0.0, 100.0), 0.1)
 
 	var total_segs := roads.segments.size()
+	_count_traffic()
 	var active_sids: Dictionary = {}
 	for sid in _traffic_segs:
 		active_sids[sid] = true
@@ -5069,9 +5077,9 @@ func _launch_vehicle(search: RouteSearch) -> bool:
 		v["trip"] = trip[2]
 		v["from_bid"] = int(trip[3])
 		v["to_bid"] = int(trip[4])
-	var pose := roads.sample_lane_pose(roads.segments[v["seg_id"]], v["t"], v["forward"], v["lane"])
-	v["pos"] = pose["pos"]
-	v["dir"] = pose["dir"]
+	flow.roads = roads
+	if not flow.put(v, v["t"]):
+		return false      # no gap in the traffic there
 	_next_v_id += 1
 	vehicles.append(v)
 	return true
@@ -5092,6 +5100,10 @@ func _fix_vehicles() -> void:
 				break
 		if not ok:
 			vehicles.remove_at(i)
+	_rebuild_flow()
+
+func _rebuild_flow() -> void:
+	flow.rebuild(roads, [vehicles, buses, fleet.units])
 
 func signal_half() -> float:
 	return RoadNetwork.SIGNAL_HALF * (0.75 if policy("smart_signal") else 1.0)   # adaptive signals cycle faster
@@ -5104,14 +5116,25 @@ func add_traffic(sid: int, amount: float) -> void:
 		_traffic_segs.append(sid)
 	seg["traffic"] = float(seg["traffic"]) + amount
 
-func _update_vehicles(dt: float) -> void:
-	signal_waits = 0
+# How heavily the streets are used right now, for the next look at the congestion. Each simulated car stands for many trips
+# (fixed over the day, so rush hours really load the roads); riders on transit take cars off the road
+func _count_traffic() -> void:
 	for sid in _traffic_segs:
 		if roads.segments.has(sid):
 			roads.segments[sid]["traffic"] = 0.0
 	_traffic_segs.clear()
-	var share: float = state["transit_share"]
-	var target := int(float(target_vehicle_count()) * (1.0 - 0.5 * share))
+	var trips := maxf(1.0, float(state["population"]) / maxf(1.0, float(base_vehicle_count()) * 35.0)) * (1.0 - 0.85 * float(state["transit_share"]))
+	for v in vehicles:
+		add_traffic(int(v["seg_id"]), trips)
+	for v in buses:
+		add_traffic(int(v["seg_id"]), 2.0)
+	for u in fleet.units:
+		if not (u["segs"] as Array).is_empty() and u["phase"] != "work":
+			add_traffic(int(u["seg_id"]), ServiceFleet.CARGO_WEIGHT if u["svc"] == "cargo" and u["phase"] == "out" else 1.0)
+
+func _update_vehicles(dt: float) -> void:
+	flow.begin(roads, sig_clock, signal_half(), pose_focus, pose_near_r2)
+	var target := int(float(target_vehicle_count()) * (1.0 - 0.5 * float(state["transit_share"])))
 	if vehicles.size() < target:
 		# new trips start at a rate that closes the gap within a few seconds (independent of frame rate)
 		_spawn_acc += dt * (2.0 + float(target - vehicles.size()) * 0.4)
@@ -5127,14 +5150,10 @@ func _update_vehicles(dt: float) -> void:
 	elif vehicles.size() > maxi(target * 3 / 2 + 6, vehicle_limit):
 		vehicles.resize(mini(vehicles.size(), maxi(target, vehicle_limit)))
 	var nids := _cached_nids()
-	# Each simulated car stands for many trips (fixed over the day, so rush hours really load the roads);
-	# riders on transit take cars off the road
-	var trip_weight := maxf(1.0, float(state["population"]) / maxf(1.0, float(base_vehicle_count()) * 35.0)) * (1.0 - 0.85 * share)
-	_pose_frame += 1
 	var any_done := false
 	for v in vehicles:
-		_step_vehicle(v, dt, trip_weight, nids)
-		if v.has("done"):
+		if flow.move(v, dt) and not _drive_on(v, nids):
+			v["done"] = true      # arrived: the car is parked and off the road
 			any_done = true
 	if any_done:
 		var keep: Array[Dictionary] = []
@@ -5143,111 +5162,20 @@ func _update_vehicles(dt: float) -> void:
 				keep.append(v)
 		vehicles = keep
 	for v in buses:
-		_step_vehicle(v, dt, 2.0, nids)
+		flow.move(v, dt, 0.7)
 
-# True when `seg` enters unsignalised junction nid as the lesser road (narrower than some other arm)
-func _minor_approach(nid: int, seg: Dictionary) -> bool:
-	var node: Dictionary = roads.nodes.get(nid, {})
-	if node.is_empty() or node["hw_conn"]:
+# Cars without an errand (no homes or jobs yet) wander on to another junction
+func _drive_on(v: Dictionary, nids: Array) -> bool:
+	if v.has("trip") or nids.is_empty() or not roads.segments.has(v["seg_id"]):
 		return false
-	var arms: Array = node["segments"]
-	if arms.size() < 3 or roads.is_signalized(nid):
-		return false
-	var lanes: int = RoadNetwork.ROAD_SPECS[seg["type"]]["lanes"]
-	for sid in arms:
-		var o: Dictionary = roads.segments.get(sid, {})
-		if not o.is_empty() and int(RoadNetwork.ROAD_SPECS[o["type"]]["lanes"]) > lanes:
-			return true
-	return false
-
-func _step_vehicle(v: Dictionary, dt: float, trip_weight: float, nids: Array) -> void:
-	if not roads.segments.has(v["seg_id"]):
-		return
-	var seg: Dictionary = roads.segments[v["seg_id"]]
-	add_traffic(int(v["seg_id"]), trip_weight)
-	var spec: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
-	var spd: float = spec["speed"] * maxf(0.30, 1.0 - seg["congestion"] * 0.45)
-	if v.has("bus_line"):
-		spd *= 0.7
-	var t_prev: float = v["t"]
-	v["t"] += (spd * dt) / maxf(4.0, seg["length"])
-	# Red light at the junction ahead: queue up behind the stop line (one car length per waiting car)
-	var nidx: int = int(v["idx"]) + 1
-	if float(v["t"]) > 0.6 and nidx < (v["nodes"] as Array).size() and nidx < (v["segs"] as Array).size() + 1:
-		var end_n: int = v["nodes"][nidx]
-		if roads.signal_red(end_n, int(v["seg_id"]), sig_clock, signal_half()):
-			var key := int(v["seg_id"]) * 2 + (1 if v["forward"] else 0)
-			var serial := int((sig_clock + float(end_n) * 3.7) / signal_half())
-			var q: Array = _sig_q.get(key, [0, serial])
-			if int(q[1]) != serial:
-				q = [0, serial]
-			var queued: bool = v.has("qslot") and int(v.get("qserial", -1)) == serial
-			var slot: int = int(v["qslot"]) if queued else int(q[0])
-			var t_stop := maxf(0.05, 1.0 - (roads.stop_offset(end_n) + 7.5 * float(slot)) / maxf(8.0, float(seg["length"])))
-			if t_prev <= t_stop + 0.0001 and float(v["t"]) > t_stop:
-				if not queued:
-					# joins the back of the queue
-					v["qslot"] = slot
-					v["qserial"] = serial
-					q[0] = slot + 1
-					_sig_q[key] = q
-				v["t"] = maxf(t_prev, t_stop)
-				signal_waits += 1
-		else:
-			v.erase("qslot")
-			# Yield junction: traffic from the minor road eases off before crossing the major one
-			if float(v["t"]) > 0.82 and _minor_approach(end_n, seg):
-				v["t"] = t_prev + (float(v["t"]) - t_prev) * 0.55
-	var exact := true
-	if pose_near_r2 < INF:
-		var vp: Vector3 = v["pos"]
-		exact = Vector2(vp.x - pose_focus.x, vp.z - pose_focus.z).length_squared() < pose_near_r2 or (_pose_frame + int(v["id"])) % 4 == 0
-	if v["t"] >= 1.0:
-		exact = true
-		v["t"] = 0.0
-		v["idx"] += 1
-		if v["idx"] >= v["segs"].size():
-			if v.has("bus_line"):
-				# Buses loop around their route forever
-				v["idx"] = 0
-				v["seg_id"] = v["segs"][0]
-				if not roads.segments.has(v["seg_id"]):
-					return
-				seg = roads.segments[v["seg_id"]]
-				v["forward"] = seg["start_id"] == v["nodes"][0]
-			elif v.has("trip"):
-				v["done"] = true   # arrived: the car parks and leaves the road
-				return
-			else:
-				var cur_n: int = v["nodes"][v["nodes"].size() - 1]
-				var tgt_n: int = nids[rng.randi_range(0, nids.size() - 1)]
-				var r := roads.find_route(cur_n, tgt_n)
-				if r["found"] and not r["segments"].is_empty():
-					v["nodes"] = r["nodes"]
-					v["segs"] = r["segments"]
-					v["idx"] = 0
-					v["seg_id"] = r["segments"][0]
-					seg = roads.segments[v["seg_id"]]
-					v["forward"] = seg["start_id"] == v["nodes"][0]
-				else:
-					v["idx"] = 0
-					v["segs"] = [v["seg_id"]]
-					v["nodes"] = [seg["end_id"] if v["forward"] else seg["start_id"], seg["start_id"] if v["forward"] else seg["end_id"]]
-					v["forward"] = not v["forward"]
-		else:
-			v["seg_id"] = v["segs"][v["idx"]]
-			if not roads.segments.has(v["seg_id"]):
-				return
-			seg = roads.segments[v["seg_id"]]
-			v["forward"] = seg["start_id"] == v["nodes"][v["idx"]]
-	if not exact:
-		return
-	var ln := int(v.get("lane", 0))
-	if int(seg.get("oneway", 0)) != 0 and int(v["id"]) % 2 == 1:
-		ln += 8
-	var pose := roads.lane_pose_fast(seg, v["t"], v["forward"], ln)
-	v["pos"] = pose["pos"]
-	v["dir"] = pose["dir"]
+	var at: int = v["nodes"][v["nodes"].size() - 1]
+	var r := roads.find_route(at, nids[rng.randi_range(0, nids.size() - 1)])
+	if r["found"] and not (r["segments"] as Array).is_empty():
+		flow.extend(v, r["nodes"], r["segments"])
+	else:
+		var seg: Dictionary = roads.segments[v["seg_id"]]
+		flow.extend(v, [at, seg["start_id"] if int(seg["end_id"]) == at else seg["end_id"]], [v["seg_id"]])
+	return true
 
 # ---------------------------------------------------------------------------
 # Traffic routes & vehicle inspector (Stage 3)
@@ -5319,14 +5247,6 @@ func vehicle_summary(v: Dictionary) -> Dictionary:
 		purpose = {"work": "출근 통행", "home": "퇴근 귀가", "shop": "쇼핑 · 외출", "regional": "광역 시외 통행", "event": "[행사] 행사장 방문 이동"}.get(tp, "시내 주행")
 		origin = _place_label(int(v.get("from_bid", -1)))
 		dest = _place_label(int(v.get("to_bid", -1)))
-	var seg_id := int(v.get("seg_id", -1))
-	var spd_kmh := 0
-	if roads.segments.has(seg_id):
-		var sg: Dictionary = roads.segments[seg_id]
-		var sp_ms: float = float(RoadNetwork.ROAD_SPECS[sg["type"]]["speed"]) * maxf(0.30, 1.0 - float(sg["congestion"]) * 0.45)
-		if v.has("bus_line"):
-			sp_ms *= 0.7
-		spd_kmh = int(round(sp_ms * 3.6))
 	var segs: Array = v.get("segs", [])
 	var dist_m := 0.0
 	var remain_m := 0.0
@@ -5342,44 +5262,13 @@ func vehicle_summary(v: Dictionary) -> Dictionary:
 			elif i > cur_idx:
 				remain_m += slen
 	return {"id": int(v["id"]), "kind": kind, "title": title, "purpose": purpose, "origin": origin, "dest": dest,
-		"speed_kmh": spd_kmh, "route_m": int(dist_m), "remain_m": int(round(remain_m)), "segs": segs,
+		"speed_kmh": TrafficFlow.speed_of(v), "route_m": int(dist_m), "remain_m": int(round(remain_m)), "segs": segs,
 		"color": ROUTE_COLORS.get(kind, ROUTE_COLORS["commute"])}
 
-# Exact lane-following remaining polyline from a live vehicle's current position to its destination
+# The line a live vehicle will drive along from where it is now to its destination
 func vehicle_remaining_path(v: Dictionary) -> Dictionary:
-	var pts := PackedVector3Array()
-	var segs: Array = v.get("segs", [])
-	if segs.is_empty():
-		return {"pts": pts, "remain_m": 0}
-	var nodes: Array = v.get("nodes", [])
-	var is_bus: bool = v.has("bus_line")
-	var start_idx: int = clampi(int(v.get("idx", 0)), 0, segs.size() - 1)
-	var t0: float = clampf(float(v.get("t", 0.0)), 0.0, 1.0)
-	var ln: int = -1 if is_bus else int(v.get("lane", 0))
-	var total_steps: int = segs.size() if is_bus else (segs.size() - start_idx)
-	var remain_m := 0.0
-	var last_p := Vector3.INF
-	for step_i in range(total_steps):
-		var k: int = (start_idx + step_i) % segs.size()
-		var sid: int = int(segs[k])
-		if not roads.segments.has(sid):
-			continue
-		var seg: Dictionary = roads.segments[sid]
-		var slen: float = maxf(1.0, float(seg["length"]))
-		var fwd: bool = bool(v.get("forward", true)) if step_i == 0 else (int(seg["start_id"]) == int(nodes[k]) if k < nodes.size() else true)
-		var u0: float = t0 if step_i == 0 else 0.0
-		var seg_ln: int = ln
-		if not is_bus and int(seg.get("oneway", 0)) != 0 and int(v.get("id", 0)) % 2 == 1:
-			seg_ln += 8
-		remain_m += slen * (1.0 - u0)
-		var samples: int = clampi(int(ceil(slen * (1.0 - u0) / 8.0)), 3, 40)
-		for j in range(samples + 1):
-			var u: float = lerpf(u0, 1.0, float(j) / float(samples))
-			var p: Vector3 = roads.lane_pose_fast(seg, u, fwd, seg_ln)["pos"]
-			if last_p == Vector3.INF or p.distance_squared_to(last_p) > 0.35:
-				pts.append(p)
-				last_p = p
-	return {"pts": pts, "remain_m": int(round(remain_m))}
+	flow.roads = roads
+	return {"pts": flow.path_ahead(v), "remain_m": int(vehicle_summary(v)["remain_m"])}
 
 # ---------------------------------------------------------------------------
 # Citizen (Pedestrian) profile & live walking route (Cities: Skylines style)

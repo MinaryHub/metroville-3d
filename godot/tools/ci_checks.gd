@@ -8,9 +8,9 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 180
+const EXPECTED_CHECKS := 184
 const SECTIONS := ["demo_city", "bank", "council", "districts_and_hanok", "utility_lines",
-	"fire_dispatch", "traffic", "commute", "dust_scenario", "save_roundtrip",
+	"fire_dispatch", "traffic", "traffic_manners", "commute", "dust_scenario", "save_roundtrip",
 	"backup_and_restore", "stage1_controls", "audio_synth", "mobile_large_city", "stage3_diagnostics_and_transit",
 	"road_craft_and_ux", "stage4_landscape_and_variety", "signs_and_city_scale", "surface_shading", "map_pieces", "city_simulator_lab", "ai_tools",
 	"phone_layout", "growth_plan", "national_projects", "wide_sites", "awards_and_rank", "modes_and_daily", "front_end", "camera_feel", "sliced_ticks", "big_city_frames", "uiwang_map", "newyork_map", "seoul_map"]
@@ -335,6 +335,23 @@ func fire_dispatch() -> void:
 		if near["status"] != "burning":
 			break
 	check("fire.extinguished", near["status"] == "active" and sim.buildings.has(near), "resp=%.1f" % sim.fleet.avg("fire"))
+	# with every engine out, one on its way home takes the next call
+	for i in range(900):
+		if sim.fleet.count("fire") == 0:
+			break
+		sim.step_frame(0.1, 1.0)
+	var homes: Array = sim.buildings.filter(func(b): return b["zoned"] and b["status"] == "active" and ServiceFleet.node_of(sim, b) >= 0)
+	var engines := ServiceFleet.unit_cap(sim, "fire")
+	for i in range(engines):
+		sim.ignite(homes[i * 7])
+	var next: Dictionary = homes[homes.size() - 1]
+	for i in range(900):
+		sim.step_frame(0.1, 1.0)
+		if sim.fleet.units.any(func(u): return u["svc"] == "fire" and u["phase"] == "back"):
+			break
+	var out := sim.fleet.count("fire")
+	sim.ignite(next)
+	check("fire.turned_round", out == engines and next.has("fire_unit") and not next.get("fire_lost", false) and sim.fleet.count("fire") == engines, "%d of %d" % [out, engines])
 
 func traffic() -> void:
 	var sim := demo()
@@ -357,6 +374,64 @@ func traffic() -> void:
 	sim.toggle_oneway(sid)
 	var back := sim.roads.find_route(sg["end_id"], sg["start_id"])
 	check("traffic.oneway_respected", not (back.get("segments", []) as Array).has(sid))
+
+# Two vehicles that stand in each other
+func _overlap(a: Dictionary, b: Dictionary) -> bool:
+	var d := Vector2(b["pos"].x - a["pos"].x, b["pos"].z - a["pos"].z)
+	if d.length_squared() > 130.0 or absf(a["pos"].y - b["pos"].y) > 2.0:
+		return false
+	var fa := Vector2(a["dir"].x, a["dir"].z).normalized()
+	var fb := Vector2(b["dir"].x, b["dir"].z).normalized()
+	var ha := _half_size(a)
+	var hb := _half_size(b)
+	for ax in [fa, fa.orthogonal(), fb, fb.orthogonal()]:
+		var ea := absf(fa.dot(ax)) * ha.x + absf(fa.orthogonal().dot(ax)) * ha.y
+		var eb := absf(fb.dot(ax)) * hb.x + absf(fb.orthogonal().dot(ax)) * hb.y
+		if absf(d.dot(ax)) > (ea + eb) * 0.92:
+			return false
+	return true
+
+func _half_size(v: Dictionary) -> Vector2:
+	if v.has("bus_line"):
+		return Vector2(5.4, 1.25)
+	return Vector2(3.3, 1.18) if v["is_truck"] or v.get("svc", "police") != "police" else Vector2(2.3, 0.9)
+
+func traffic_manners() -> void:
+	var sim := demo()
+	var step := 1.0 / 30.0
+	var pairs := 0
+	var seen := 0
+	var odd := 0            # sudden leaps and turns
+	var stops := {}         # buses that waited at a stop
+	var last := {}
+	for f in range(1500):
+		sim.step_frame(step, 1.0)
+		if f < 450:
+			continue
+		var all: Array = []
+		all.append_array(sim.vehicles)
+		all.append_array(sim.buses)
+		all.append_array(sim.fleet.units.filter(func(u): return u.has("car") and u["phase"] != "work" and float(u["size"]) > 0.1))
+		var now := {}
+		for v in all:
+			now[v["id"]] = [v["pos"], v["dir"]]
+			if last.has(v["id"]):
+				var was: Array = last[v["id"]]
+				if (v["pos"] as Vector3).distance_to(was[0]) > 2.5 or (v["dir"] as Vector3).dot(was[1]) < 0.86:
+					odd += 1
+			var c: TrafficFlow.Car = v.get("car")
+			if c != null and c.bus and c.halt_x >= 0.0 and c.speed < 0.1 and c.halt_x - c.x < 1.0:
+				stops[v["id"]] = true
+		last = now
+		if f % 10 == 0:
+			seen += all.size()
+			for i in range(all.size()):
+				for j in range(i + 1, all.size()):
+					if _overlap(all[i], all[j]):
+						pairs += 1
+	check("traffic.cars_keep_apart", seen > 5000 and pairs * 200 < seen, "%d pairs in %d" % [pairs, seen])
+	check("traffic.smooth_driving", odd <= 3, "%d leaps" % odd)
+	check("traffic.buses_stop", stops.size() > 0, str(stops.size()))
 
 func commute() -> void:
 	var sim := demo()

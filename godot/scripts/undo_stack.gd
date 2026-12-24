@@ -267,7 +267,6 @@ func _apply(t: Dictionary) -> void:
 			sim.zones.generate_for_segment(net, net.segments[sid])
 		sim.zones.restore_zones(saved)
 		sim._reclaim_near(saved)
-		sim._sig_q.clear()
 		sim._after_road_change(changed, [])
 	TerrainField.put_heights(t["ground"])
 	# 5. recorded buildings that are gone or relocated

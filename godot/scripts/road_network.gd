@@ -814,8 +814,19 @@ func t_at_distance(seg: Dictionary, dist: float) -> float:
 		acc += l
 	return 1.0
 
+# The other way round: metres from the start of a segment to t
+func distance_at(seg: Dictionary, t: float) -> float:
+	var poly: PackedVector3Array = seg["poly"]
+	var f := clampf(t, 0.0, 1.0) * float(poly.size() - 1)
+	var acc := 0.0
+	for i in range(poly.size() - 1):
+		acc += poly[i].distance_to(poly[i + 1]) * clampf(f - float(i), 0.0, 1.0)
+	return acc
+
 # Lateral offset of a lane centre from the road centre line. lane < 0 = outermost (curb) lane, e.g. buses
 static func lane_offset(seg_type: int, lane: int) -> float:
+	if lane == TrafficFlow.SIREN or int(ROAD_SPECS[seg_type]["lanes"]) == 1:
+		return 0.0                                 # along the middle of the road
 	if lane >= 8:
 		return -lane_offset(seg_type, lane - 8)   # one-way streets also use the other half of the road
 	var spec: Dictionary = ROAD_SPECS[seg_type]
@@ -834,25 +845,39 @@ func _lane_point(seg: Dictionary, eval_t: float, forward: bool, off: float) -> V
 		pos.y = maxf(pos.y, ground_under(seg["type"], center, right) + 0.35)   # same deck height the renderer uses
 	return pos
 
-# Position on the lane and the real travel direction (finite difference along the lane, so the body
-# follows terrain-draped grades, viaduct ramps and tunnel dips instead of the raw curve tangent)
-# Cached version used by moving vehicles: each (direction, lane) of a segment is sampled once into a
-# ~2.5 m polyline; poses are interpolated from it (direction blends between neighbouring pieces).
-func lane_pose_fast(seg: Dictionary, t: float, forward: bool, lane: int = 0) -> Dictionary:
+# A lane as moving vehicles follow it: points about 2.5 m apart, evenly spaced along the road, sampled once per direction & lane
+func lane_points(seg: Dictionary, forward: bool, lane: int) -> PackedVector3Array:
 	var lc: Dictionary = seg.get("_lc", {})
 	if lc.is_empty() or int(lc["type"]) != int(seg["type"]):
 		lc = {"type": seg["type"]}
 		seg["_lc"] = lc
 	var key := lane * 2 + (1 if forward else 0)
-	var pts: PackedVector3Array = lc.get(key, PackedVector3Array())
-	if pts.is_empty():
-		var n := clampi(int(ceil(float(seg["length"]) / 2.5)), 8, 400)
-		var off := lane_offset(seg["type"], lane)
-		pts.resize(n + 1)
-		for i in range(n + 1):
-			var u := float(i) / float(n)
-			pts[i] = _lane_point(seg, u if forward else 1.0 - u, forward, off)
-		lc[key] = pts
+	if lc.has(key):
+		return lc[key]
+	var pts := PackedVector3Array()
+	var poly: PackedVector3Array = seg["poly"]
+	var whole := maxf(0.01, float(seg["length"]))
+	var n := clampi(int(ceil(whole / 2.5)), 8, 400)
+	var off := lane_offset(seg["type"], lane)
+	pts.resize(n + 1)
+	var k := 0
+	var acc := 0.0
+	var piece := poly[0].distance_to(poly[1])
+	for i in range(n + 1):
+		var want := whole * float(i) / float(n)
+		while k < poly.size() - 2 and acc + piece < want:
+			acc += piece
+			k += 1
+			piece = poly[k].distance_to(poly[k + 1])
+		var t := (float(k) + clampf((want - acc) / maxf(piece, 1e-4), 0.0, 1.0)) / float(poly.size() - 1)
+		pts[i if forward else n - i] = _lane_point(seg, t, forward, off)
+	lc[key] = pts
+	return pts
+
+# Position on the lane and the real travel direction (finite difference along the lane, so the body
+# follows terrain-draped grades, viaduct ramps and tunnel dips instead of the raw curve tangent)
+func lane_pose_fast(seg: Dictionary, t: float, forward: bool, lane: int = 0) -> Dictionary:
+	var pts := lane_points(seg, forward, lane)
 	var m := pts.size() - 1
 	var f := clampf(t, 0.0, 1.0) * float(m)
 	var i0 := mini(int(f), m - 1)

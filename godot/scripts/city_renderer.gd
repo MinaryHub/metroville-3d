@@ -2584,6 +2584,9 @@ func sync_vehicles(sim: CitySimulation) -> void:
 	var n: int = mini(sim.vehicles.size(), maxi(veh_cap - nb, 0)) + nb + ns
 	for i in range(n):
 		var v: Dictionary = sim.buses[i] if i < nb else (sim.fleet.units[i - nb] if i < nb + ns else sim.vehicles[i - nb - ns])
+		var size: float = v.get("size", 1.0)      # vehicles join the traffic from the kerb and leave it there
+		if size < 0.04:
+			continue
 		var dir: Vector3 = v["dir"]
 		if dir.length_squared() < 1e-4:
 			dir = Vector3.FORWARD
@@ -2611,6 +2614,8 @@ func sync_vehicles(sim: CitySimulation) -> void:
 		var flat := Vector3(dir.x, 0.0, dir.z).normalized()
 		var pitch := asin(clampf(dir.normalized().y, -0.25, 0.25))
 		var basis := Basis(Vector3.UP, atan2(flat.x, flat.z)) * Basis(Vector3.RIGHT, -pitch)
+		if size < 1.0:
+			basis = basis.scaled(Vector3(size, size, size))
 		var pos: Vector3 = (vis[0] as Vector3) - Vector3(0, 0.35, 0)
 		mm.set_instance_transform(idx, Transform3D(basis, pos))
 		if beams:
@@ -3529,16 +3534,7 @@ func _build_all_roads(net: RoadNetwork, only: Dictionary = {}, lite: bool = fals
 				any_sw = true
 		node_max_w[nid] = max_w
 		node_has_sidewalk[nid] = any_sw
-		if deg >= 3:
-			var max_sw := 0.0
-			for sid in node["segments"]:
-				max_sw = maxf(max_sw, RoadNetwork.ROAD_SPECS[net.segments[sid]["type"]]["sidewalk_w"])
-			# skewed / acute junctions need a longer setback so neighbouring approaches and their curb fillets don't overlap
-			node_trim[nid] = maxf(max_w * 0.5 + max_sw + 3.0, _acute_trim(net, node))
-		elif deg == 2:
-			node_trim[nid] = _bend_trim(net, node) if _is_plain_bend(net, node) else max_w * 0.42
-		else:
-			node_trim[nid] = 0.0
+		node_trim[nid] = junction_trim(net, node)
 
 	var base := roads_root
 	var touched: Dictionary = {}
@@ -3809,7 +3805,7 @@ func _roads_diff(net: RoadNetwork) -> Dictionary:
 
 # Same trimming rule as the road ribbons (so junction edges meet the ribbons exactly)
 # Outward approach directions at a node (2D, x/z), sorted by angle, with half the full road width
-func _approach_dirs(net: RoadNetwork, node: Dictionary) -> Array:
+static func _approach_dirs(net: RoadNetwork, node: Dictionary) -> Array:
 	var out: Array = []
 	for sid in node["segments"]:
 		var seg: Dictionary = net.segments[sid]
@@ -3822,8 +3818,26 @@ func _approach_dirs(net: RoadNetwork, node: Dictionary) -> Array:
 	out.sort_custom(func(x, y): return x["ang"] < y["ang"])
 	return out
 
+# How far from its node a junction (or bend) reaches into the roads; they are drawn, and vehicles follow their lanes, up to there
+static func junction_trim(net: RoadNetwork, node: Dictionary) -> float:
+	var deg: int = (node["segments"] as Array).size()
+	if deg < 2:
+		return 0.0
+	if deg == 2 and _is_plain_bend(net, node):
+		return _bend_trim(net, node)
+	var max_w := 8.0
+	var max_sw := 0.0
+	for sid in node["segments"]:
+		var sp: Dictionary = RoadNetwork.ROAD_SPECS[net.segments[sid]["type"]]
+		max_w = maxf(max_w, sp["asphalt_w"])
+		max_sw = maxf(max_sw, sp["sidewalk_w"])
+	if deg == 2:
+		return max_w * 0.42
+	# skewed / acute junctions need a longer setback so neighbouring approaches and their curb fillets don't overlap
+	return maxf(max_w * 0.5 + max_sw + 3.0, _acute_trim(net, node))
+
 # Distance from the node centre at which the facing road edges of each pair of neighbouring approaches meet
-func _acute_trim(net: RoadNetwork, node: Dictionary) -> float:
+static func _acute_trim(net: RoadNetwork, node: Dictionary) -> float:
 	var ap := _approach_dirs(net, node)
 	var n := ap.size()
 	var need := 0.0
@@ -3847,7 +3861,7 @@ func _acute_trim(net: RoadNetwork, node: Dictionary) -> float:
 	return minf(need, 48.0)
 
 # A 2-way node where the same ground-level road just changes direction (no real intersection)
-func _is_plain_bend(net: RoadNetwork, node: Dictionary) -> bool:
+static func _is_plain_bend(net: RoadNetwork, node: Dictionary) -> bool:
 	var s: Array = node["segments"]
 	if s.size() != 2:
 		return false
@@ -3856,7 +3870,7 @@ func _is_plain_bend(net: RoadNetwork, node: Dictionary) -> bool:
 	return a["type"] == b["type"] and int(a.get("elev", 0)) == 0 and int(b.get("elev", 0)) == 0 \
 		and not a["is_bridge"] and not b["is_bridge"] and not a.get("regional", false) and not b.get("regional", false)
 
-func _bend_trim(net: RoadNetwork, node: Dictionary) -> float:
+static func _bend_trim(net: RoadNetwork, node: Dictionary) -> float:
 	var ap := _approach_dirs(net, node)
 	var dev := PI - acos(clampf((ap[0]["d"] as Vector2).dot(ap[1]["d"]), -1.0, 1.0))   # how far the road turns
 	var w := maxf(float(ap[0]["w"]), float(ap[1]["w"])) + 1.0

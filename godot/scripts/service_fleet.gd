@@ -93,7 +93,7 @@ static func node_of(sim: CitySimulation, b: Dictionary) -> int:
 func _make_unit(sim: CitySimulation, svc: String, home: int, from_n: int, to_n: int, route: Dictionary = {}) -> Dictionary:
 	var u := {"id": _next_id, "svc": svc, "home": home, "target": -1, "phase": "out", "work_t": 0.0, "age": 0.0,
 		"nodes": [from_n], "segs": [], "idx": 0, "seg_id": -1, "forward": true, "t": 0.0, "lane": 0,
-		"pos": sim.roads.nodes[from_n]["pos"], "dir": Vector3.FORWARD, "color_idx": 0, "is_truck": svc == "cargo" or svc == "garbage"}
+		"pos": sim.roads.nodes[from_n]["pos"], "dir": Vector3.FORWARD, "color_idx": 0, "is_truck": svc == "cargo" or svc == "garbage", "size": 0.0}
 	_next_id += 1
 	if not _set_route(sim, u, from_n, to_n, route):
 		return {}
@@ -101,13 +101,11 @@ func _make_unit(sim: CitySimulation, svc: String, home: int, from_n: int, to_n: 
 
 # Returns false when there is no route. A zero-length trip (same node) is a valid, already finished route.
 func _set_route(sim: CitySimulation, u: Dictionary, from_n: int, to_n: int, route: Dictionary = {}) -> bool:
-	u["idx"] = 0
-	u["t"] = 0.0
 	if from_n == to_n:
+		u["idx"] = 0
 		u["nodes"] = [from_n]
 		u["segs"] = []
 		u["seg_id"] = -1
-		u["pos"] = sim.roads.nodes[from_n]["pos"]
 		return true
 	u.erase("job")
 	if sim.slice_routes() and route.is_empty():
@@ -115,6 +113,7 @@ func _set_route(sim: CitySimulation, u: Dictionary, from_n: int, to_n: int, rout
 		if sim.util.apart(from_n, to_n):
 			return false
 		u["job"] = RouteSearch.new(sim.roads, from_n, to_n, "service")
+		u["idx"] = 0
 		u["nodes"] = [from_n]
 		u["segs"] = []
 		u["seg_id"] = -1
@@ -122,10 +121,8 @@ func _set_route(sim: CitySimulation, u: Dictionary, from_n: int, to_n: int, rout
 	var r := route if not route.is_empty() else sim.roads.find_route(from_n, to_n, "service")
 	if not r["found"] or (r["segments"] as Array).is_empty():
 		return false
-	u["nodes"] = r["nodes"]
-	u["segs"] = r["segments"]
-	u["seg_id"] = r["segments"][0]
-	u["forward"] = sim.roads.segments[u["seg_id"]]["start_id"] == r["nodes"][0]
+	sim.flow.roads = sim.roads
+	sim.flow.extend(u, r["nodes"], r["segments"])
 	return true
 
 static func route_time(sim: CitySimulation, from_n: int, to_n: int) -> float:
@@ -135,51 +132,14 @@ static func route_time(sim: CitySimulation, from_n: int, to_n: int) -> float:
 	return float(r["time"]) if r["found"] else INF
 
 # Moves a unit along its route; returns true when it has reached the end
-func _advance(sim: CitySimulation, u: Dictionary, dt: float, mult: float, weight: float) -> bool:
-	var segs: Array = u["segs"]
-	if segs.is_empty():
-		return true
-	while true:
-		var sid: int = u["seg_id"]
-		if not sim.roads.segments.has(sid):
-			return true
-		var seg: Dictionary = sim.roads.segments[sid]
-		sim.add_traffic(int(seg["id"]), weight)
-		var spec: Dictionary = RoadNetwork.ROAD_SPECS[seg["type"]]
-		var cong_k := 0.45 if mult < 2.0 else 0.15
-		var spd: float = float(spec["speed"]) * mult * maxf(0.30, 1.0 - float(seg["congestion"]) * cong_k)
-		var t_prev: float = u["t"]
-		u["t"] = float(u["t"]) + spd * dt / maxf(4.0, float(seg["length"]))
-		# everyone but emergency vehicles stops at red lights before driving on to the next street
-		if mult < 2.0 and int(u["idx"]) + 1 < segs.size():
-			var nxt: int = int(u["nodes"][int(u["idx"]) + 1])
-			var t_stop := maxf(0.05, 1.0 - sim.roads.stop_offset(nxt) / maxf(8.0, float(seg["length"])))
-			if t_prev <= t_stop and float(u["t"]) > t_stop and sim.roads.signal_red(nxt, sid, sim.sig_clock, sim.signal_half()):
-				u["t"] = t_stop
-		if float(u["t"]) < 1.0:
-			var pose := sim.roads.lane_pose_fast(seg, u["t"], u["forward"], int(u["lane"]) + (8 if int(seg.get("oneway", 0)) != 0 and int(u["id"]) % 2 == 1 else 0))
-			u["pos"] = pose["pos"]
-			u["dir"] = pose["dir"]
-			return false
-		# carry the leftover onto the next segment
-		var over: float = (float(u["t"]) - 1.0) * maxf(4.0, float(seg["length"])) / maxf(0.1, spd)
-		u["idx"] = int(u["idx"]) + 1
-		if int(u["idx"]) >= segs.size():
-			var pe := sim.roads.lane_pose_fast(seg, 1.0, u["forward"], int(u["lane"]))
-			u["pos"] = pe["pos"]
-			u["t"] = 1.0
-			return true
-		u["seg_id"] = segs[u["idx"]]
-		if not sim.roads.segments.has(u["seg_id"]):
-			return true
-		u["forward"] = sim.roads.segments[u["seg_id"]]["start_id"] == u["nodes"][u["idx"]]
-		u["t"] = 0.0
-		dt = over
-	return true
+func _advance(sim: CitySimulation, u: Dictionary, dt: float, mult: float) -> bool:
+	return (u["segs"] as Array).is_empty() or sim.flow.move(u, dt, mult)
 
+# The junction a unit can start a new route from: the one ahead of it
 func _end_node(u: Dictionary) -> int:
+	var at := TrafficFlow.node_ahead(u)
 	var ns: Array = u["nodes"]
-	return int(ns[ns.size() - 1])
+	return at if at >= 0 else int(ns[ns.size() - 1])
 
 # ---------------------------------------------------------------------------
 # Dispatch
@@ -246,6 +206,8 @@ func dispatch_fire(sim: CitySimulation, b: Dictionary) -> bool:
 		return false
 	var st := _nearest_station(sim, "fire", tn)
 	if st.is_empty():
+		if _turn_round(sim, b, tn):
+			return true
 		stats["fire_unreached"] = int(stats["fire_unreached"]) + 1
 		return false
 	var u := _make_unit(sim, "fire", int(st[0]["id"]), int(st[1]), tn, st[3])
@@ -254,6 +216,25 @@ func dispatch_fire(sim: CitySimulation, b: Dictionary) -> bool:
 	u["target"] = int(b["id"])
 	units.append(u)
 	b["fire_unit"] = int(u["id"])
+	b["resp_t"] = 0.0
+	return true
+
+# With all engines out, the nearest one that is on its way home goes straight to the next fire
+func _turn_round(sim: CitySimulation, b: Dictionary, tn: int) -> bool:
+	var best: Dictionary = {}
+	var best_d := INF
+	for u in units:
+		if u["svc"] == "fire" and u["phase"] == "back" and not u.has("job"):
+			var d := (u["pos"] as Vector3).distance_squared_to(b["pos"])
+			if d < best_d:
+				best_d = d
+				best = u
+	if best.is_empty() or not _set_route(sim, best, _end_node(best), tn):
+		return false
+	best["phase"] = "out"
+	best["age"] = 0.0
+	best["target"] = int(b["id"])
+	b["fire_unit"] = int(best["id"])
 	b["resp_t"] = 0.0
 	return true
 
@@ -287,6 +268,7 @@ func update(sim: CitySimulation, dt: float) -> void:
 	if sim.roads.nodes.is_empty():
 		units.clear()
 		return
+	sim.flow.roads = sim.roads
 	var pop := int(sim.state["population"])
 	# emergency calls: about one per 8,000 residents per day (capped on mega-cities so pathfinding stays smooth)
 	_ems_acc += dt * minf(float(pop) / 8000.0, 20.0) / CitySimulation.DAY_SECONDS
@@ -307,6 +289,7 @@ func update(sim: CitySimulation, dt: float) -> void:
 		var u: Dictionary = units[i]
 		u["age"] = float(u["age"]) + dt
 		if _step_unit(sim, u, dt):
+			sim.flow.drop(u)
 			units.remove_at(i)
 
 # Returns true when the unit is done and should be removed
@@ -318,6 +301,7 @@ func _step_unit(sim: CitySimulation, u: Dictionary, dt: float) -> bool:
 	if float(u["age"]) > 600.0:
 		return true    # safety net for stuck vehicles
 	if u.has("job"):
+		sim.flow.hold(u)
 		var job: RouteSearch = u["job"]
 		if not job.run(sim.route_deadline):
 			return false
@@ -329,14 +313,13 @@ func _step_unit(sim: CitySimulation, u: Dictionary, dt: float) -> bool:
 	match u["phase"]:
 		"out":
 			var mult := EMERGENCY_SPEED if (svc == "fire" or svc == "ambulance") else (CARGO_SPEED if svc == "cargo" else SERVICE_SPEED)
-			var w := CARGO_WEIGHT if svc == "cargo" else 1.0
 			if svc == "fire" or svc == "ambulance":
 				var tb := sim.get_building(int(u["target"]))
 				if tb.is_empty() or (svc == "fire" and tb["status"] != "burning"):
 					return _go_home(sim, u)
 				if svc == "fire":
 					tb["resp_t"] = float(tb.get("resp_t", 0.0)) + dt
-			if _advance(sim, u, dt, mult, w):
+			if _advance(sim, u, dt, mult):
 				u["phase"] = "work"
 				u["work_t"] = {"fire": FIRE_WORK, "ambulance": EMS_WORK, "garbage": 2.0, "police": 0.0, "cargo": 1.5}.get(svc, 1.0)
 				if svc == "fire":
@@ -355,6 +338,7 @@ func _step_unit(sim: CitySimulation, u: Dictionary, dt: float) -> bool:
 						if not tb3.is_empty():
 							tb3["ems_bad"] = int(sim.state["day"])
 		"work":
+			sim.flow.hold(u)
 			u["work_t"] = float(u["work_t"]) - dt
 			if float(u["work_t"]) > 0.0:
 				return false
@@ -376,8 +360,9 @@ func _step_unit(sim: CitySimulation, u: Dictionary, dt: float) -> bool:
 				return true
 			return _go_home(sim, u)
 		"back":
-			var bm := EMERGENCY_SPEED * 0.7 if (svc == "fire" or svc == "ambulance") else SERVICE_SPEED
-			if _advance(sim, u, dt, bm, 1.0):
+			# (an ambulance has the patient on board: with the siren on to the hospital as well)
+			var bm := EMERGENCY_SPEED * 0.8 if svc == "ambulance" else (EMERGENCY_SPEED * 0.7 if svc == "fire" else SERVICE_SPEED)
+			if _advance(sim, u, dt, bm):
 				if svc == "garbage" and not home.is_empty():
 					# unload, then out again to another street
 					var tn := _garbage_stop(sim, home)

@@ -64,8 +64,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: normal city, args: "scenario=full days=60 seed=7" }
-          - { name: normal city (seed 33), args: "scenario=full days=60 seed=33" }
+          - { name: normal cities, args: "scenario=full days=60 seed=7,33,11" }
+          - { name: more normal cities, args: "scenario=full days=60 seed=22,44,55" }
           - { name: no public services, args: "scenario=noservices days=60" }
           - { name: no power or water, args: "scenario=noutil days=60" }
           - { name: example city, args: "scenario=demo days=25" }
@@ -99,9 +99,9 @@ jobs:
         run: |
           set -o pipefail
           G="/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64"
-          if ! timeout 600 "$G" --headless --path godot -s res://tools/balance_bot.gd -- ${{ matrix.args }} check=1 > /tmp/bot.log 2>&1; then
+          if ! timeout 800 "$G" --headless --path godot -s res://tools/balance_bot.gd -- ${{ matrix.args }} check=1 > /tmp/bot.log 2>&1; then
             tail -n 40 /tmp/bot.log
             exit 1
           fi
-          grep -E "^(PASS|SUMMARY|COUNCIL)" /tmp/bot.log
+          grep -E "^(PASS|CITY|SUMMARY|COUNCIL)" /tmp/bot.log
           grep -q "^PASS balance" /tmp/bot.log

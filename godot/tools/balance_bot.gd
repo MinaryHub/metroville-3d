@@ -1,11 +1,14 @@
 extends SceneTree
 # Headless balance harness: a simple bot plays the city and prints one ROW per day.
 # Usage (from godot/): godot --headless --path . -s res://tools/balance_bot.gd -- scenario=full|noservices|noutil|passive|demo days=60 tax=9 seed=7
-# check=1 judges the run against RULES below and exits with code 1 when the balance has drifted (run by CI).
+# seed=7,33,11 plays several cities one after the other.
+# check=1 judges the runs against RULES below and exits with code 1 when the balance has drifted (run by CI).
 
-# Averages over the last 10 days: income / expenses, population, and whether the mayor may be dismissed
+# Averages over the last 10 days: income / expenses, population, and whether the mayor may be dismissed. One and the same
+# game gives anything from 1.2 to 1.95 for a normally run city, depending on where the first houses happen to go up; so
+# the mean of all cities played has to lie within "ratio", and every single one within "each"
 const RULES := {
-	"full": {"ratio": [1.15, 1.85], "min_pop": 5000, "dismissed": false},      # a normally run city: profitable, not a money printer
+	"full": {"ratio": [1.15, 1.85], "each": [0.9, 2.2], "min_pop": 5000, "dismissed": false},      # profitable, not a money printer
 	"noservices": {"ratio": [0.0, 1.0]},                                       # no fire / health / police / schools: loses money
 	"noutil": {"ratio": [0.0, 1.0]},                                           # no power or water: loses money
 	"demo": {"ratio": [1.1, 1.85], "min_pop": 20000, "dismissed": false}
@@ -30,14 +33,24 @@ func arg(name: String, def: String) -> String:
 
 func _init() -> void:
 	var scenario := arg("scenario", "full")
-	var days := int(arg("days", "60"))
+	var runs: Array = []
+	for sd in arg("seed", "7").split(","):
+		_play(scenario, int(arg("days", "60")), int(sd))
+		runs.append(_result(sd))
+	quit(_judge(scenario, runs) if arg("check", "0") == "1" else 0)
+
+func _play(scenario: String, days: int, sd: int) -> void:
+	for list in [plan, water_spots, wind_spots, env_spots, log_rows]:
+		(list as Array).clear()
+	plan_i = 0
+	services_built.clear()
 	sim = CitySimulation.new()
 	if scenario == "demo":
 		sim.reset_and_build_demo()
 	else:
-		sim.new_city(int(arg("seed", "7")))
-	sim.rng.seed = int(arg("seed", "7"))
-	seed(int(arg("seed", "7")))   # Array.shuffle() below uses the global generator
+		sim.new_city(sd)
+	sim.rng.seed = sd
+	seed(sd)   # Array.shuffle() below uses the global generator
 	var tax := float(arg("tax", "9")) / 100.0
 	for k in ["tax_res", "tax_com", "tax_ind", "tax_off"]:
 		sim.state[k] = tax
@@ -163,7 +176,6 @@ func _init() -> void:
 	print("NEWS ", sim.news.slice(0, 5).map(func(n): return n["text"]))
 	print("COUNCIL issues=%d petitions=%d open=%s" % [int(sim.state["issues_done"]), int(sim.state["petitions_done"]), str(sim.state["petitions"])])
 	print("WALL_MS ", Time.get_ticks_msec() - t0)
-	quit(_judge(scenario) if arg("check", "0") == "1" else 0)
 
 # Player-like: pay for the quick fix when the city can easily afford it
 func _decide_issue() -> void:
@@ -177,8 +189,7 @@ func _decide_issue() -> void:
 			CityCouncil.resolve_issue(sim, i)
 			return
 
-func _judge(scenario: String) -> int:
-	var rule: Dictionary = RULES.get(scenario, {})
+func _result(sd: String) -> Dictionary:
 	var inc := 0.0
 	var upk := 0.0
 	var pop := 0.0
@@ -187,15 +198,25 @@ func _judge(scenario: String) -> int:
 		inc += r[0]
 		upk += r[1]
 		pop += r[2]
-	pop /= float(maxi(1, last.size()))
-	var ratio := inc / maxf(1.0, upk)
+	return {"seed": sd, "ratio": inc / maxf(1.0, upk), "pop": pop / float(maxi(1, last.size())), "dismissed": bool(sim.state["dismissed"])}
+
+func _judge(scenario: String, runs: Array) -> int:
+	var rule: Dictionary = RULES.get(scenario, {})
 	var bad: Array[String] = []
+	var ratio := 0.0
+	var pop := 0.0
+	for r in runs:
+		ratio += r["ratio"] / runs.size()
+		pop += r["pop"] / runs.size()
+		print("CITY seed=%s ratio=%.2f pop=%d" % [r["seed"], r["ratio"], int(r["pop"])])
+		if rule.has("each") and (r["ratio"] < float(rule["each"][0]) or r["ratio"] > float(rule["each"][1])):
+			bad.append("seed %s: income/expenses %.2f outside %s" % [r["seed"], r["ratio"], str(rule["each"])])
+		if rule.has("dismissed") and r["dismissed"] != bool(rule["dismissed"]):
+			bad.append("seed %s: dismissed=%s" % [r["seed"], str(r["dismissed"])])
 	if rule.has("ratio") and (ratio < float(rule["ratio"][0]) or ratio > float(rule["ratio"][1])):
 		bad.append("income/expenses %.2f outside %s" % [ratio, str(rule["ratio"])])
 	if rule.has("min_pop") and pop < float(rule["min_pop"]):
 		bad.append("population %d < %d" % [int(pop), int(rule["min_pop"])])
-	if rule.has("dismissed") and bool(sim.state["dismissed"]) != bool(rule["dismissed"]):
-		bad.append("dismissed=%s" % str(sim.state["dismissed"]))
 	print("%s balance.%s ratio=%.2f pop=%d %s" % ["PASS" if bad.is_empty() else "FAIL", scenario, ratio, int(pop), " · ".join(bad)])
 	return 0 if bad.is_empty() else 1
 

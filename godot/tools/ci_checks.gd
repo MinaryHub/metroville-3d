@@ -8,7 +8,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 206
+const EXPECTED_CHECKS := 207
 const SECTIONS := ["demo_city", "bank", "council", "districts_and_hanok", "utility_lines",
 	"fire_dispatch", "traffic", "traffic_manners", "commute", "dust_scenario", "save_roundtrip",
 	"backup_and_restore", "stage1_controls", "audio_synth", "mobile_large_city", "stage3_diagnostics_and_transit",
@@ -1459,6 +1459,22 @@ func map_alerts() -> void:
 			homes[i]["has_power"] = was[i][1]
 			homes[i]["has_water"] = was[i][2]
 			homes[i]["problems"] = was[i][3]
+	# a part of the city with a grid of its own is short although the city as a whole has plenty: other words, another cure
+	for e in [["power", "has_power", "송전선"], ["water", "has_water", "상수도관"]]:
+		var b: Dictionary = homes[0]
+		var keep := [b[e[1]], b.get("util_why", ""), sim.state[e[0] + "_prod"]]
+		b[e[1]] = false
+		b["util_why"] = ""
+		var said: Array = []
+		for k in [0.5, 2.0]:
+			sim.state[e[0] + "_prod"] = float(sim.state[e[0] + "_use"]) * float(k)
+			var x := CityAlerts.explain(sim, e[0], [b["id"]])
+			said.append([(x["lines"][0] as String).contains("가운데"), (x["acts"][0]["text"] as String).begins_with(e[2]), x["acts"].filter(func(a): return a.get("main", false)).size()])
+		if said != [[true, false, 1], [false, true, 1]]:
+			bad.append("%s: %s" % [e[0], str(said)])
+		b[e[1]] = keep[0]
+		b["util_why"] = keep[1]
+		sim.state[e[0] + "_prod"] = keep[2]
 	check("alerts.cause_and_cure", bad.is_empty(), str(bad))
 	# on the screen: badges do not cover each other, a tap opens the card, its button does the work and the badge goes
 	h.council.start_screen.visible = false
@@ -1476,7 +1492,7 @@ func map_alerts() -> void:
 	al.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	al.size = h._root.get_viewport_rect().size
 	sim.state["treasury"] = 300000
-	al.look(100000)
+	al.look(0)
 	al.place(true)
 	var close_by := false
 	for i in range(al._shown.size()):
@@ -1494,6 +1510,7 @@ func map_alerts() -> void:
 	var before := inds_with_filter(sim)
 	if not acts.is_empty():
 		(acts[0] as Button).pressed.emit()
+	big_blackout(al, cam)
 	check("alerts.badge_card_button", al._shown.size() >= 1 and al._shown.size() < maxi(2, al._list.size()) and spoken <= al._list.size() and not close_by and opened and not missed and not acts.is_empty() and inds_with_filter(sim) > before and not al.card.visible,
 		"%d badges for %d houses, filters %d>%d" % [al._shown.size(), al._list.size(), before, inds_with_filter(sim)])
 	for n in [h, cam, r]:
@@ -1501,6 +1518,55 @@ func map_alerts() -> void:
 
 func inds_with_filter(sim: CitySimulation) -> int:
 	return sim.buildings.filter(func(b): return bool(b.get("filt", false))).size()
+
+# Half a metropolis in the dark: grouped on another thread, nothing that is in the picture is passed over, and no more
+# badges than one can read. Afterwards the layer has its own list back.
+func big_blackout(al: AlertLayer, cam: SkylinesCamera) -> void:
+	var keep := al._list
+	var was := [cam.target, cam.distance]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 9
+	var list: Array = []
+	for i in range(6000):
+		list.append(["power", Vector3(rng.randf_range(1000, 15000), 40.0, rng.randf_range(1000, 15000)), i])
+	al._list = list
+	var whole := true
+	var most := 0
+	var early := 0
+	for d in [170.0, 900.0, 2600.0, 9000.0]:
+		cam.distance = d
+		cam.snap_immediately()
+		al._regroup = true
+		al.place(true)
+		early += int(al._work >= 0)
+		for i in range(60):                 # until it has settled
+			OS.delay_msec(5)
+			al.place()
+			if al._work < 0 and not al._regroup:
+				break
+		whole = whole and al._work < 0 and not al._regroup
+		var n := 0
+		for g in al._groups:
+			n += int(g["n"])
+		whole = whole and (n == 6000 or al._level + al._coarser == 0)
+		var sight := {}
+		for i in al._in_sight():
+			sight[i] = true
+		for i in range(al._groups.size()):
+			var p: Vector3 = al._groups[i]["pos"]
+			if not cam.is_position_behind(p) and Rect2(Vector2.ZERO, al.size).has_point(cam.unproject_position(p)) and not sight.has(i):
+				whole = false
+		most = maxi(most, al._shown.size())
+		al.place(true)                      # standing still: no new work
+		whole = whole and al._work < 0 and not al._regroup
+	al._list = keep
+	al._coarser = 0
+	cam.target = was[0]
+	cam.distance = was[1]
+	cam.snap_immediately()
+	al._regroup = true
+	al.place(true)
+	check("alerts.big_blackout", whole and early == 4 and most <= AlertLayer.CROWD and most > 3, "at most %d badges, %d times on another thread" % [most, early])
 
 # [category, item, tab] as the tool dock knows them
 func has_tool(h: SkylinesHUD, t: Array) -> bool:
@@ -1609,6 +1675,10 @@ func auto_picture() -> void:
 		["weak", 0, [8.0, 14.0, 24.0, 40.0], [60.0, 80.0, 120.0, 200.0], [18.0, 24.0, 40.0, 60.0], 1.0, [0, 0], 26.0],
 		["weak, guessed too high", 1, [12.0, 26.0, 40.0, 60.0], [60.0, 90.0, 120.0, 200.0], [18.0, 24.0, 40.0, 60.0], 1.0, [0, 0], 26.0],
 		["slow processor", 0, [4.0, 6.0, 8.0, 12.0], [8.0, 12.0, 20.0, 30.0], [46.0, 60.0, 80.0, 90.0], 1.0, [0, 0], 19.0],
+		# held at 30 (or 40) frames per second by a battery saver until so many seconds have passed: the picture stays as it is
+		["strong, battery saver", 2, [2.0, 2.5, 3.5, 5.0], [3.0, 4.0, 6.0, 9.0], [4.0, 5.0, 6.0, 7.0], 1.0, [2, 2], 29.0, 9999.0, 30.0],
+		["middle, battery saver", 1, [4.0, 6.0, 8.0, 12.0], [8.0, 12.0, 20.0, 30.0], [8.0, 10.0, 14.0, 20.0], 1.0, [1, 1], 29.0, 9999.0, 30.0],
+		["strong, saver goes off", 2, [2.0, 2.5, 3.5, 5.0], [3.0, 4.0, 6.0, 9.0], [4.0, 5.0, 6.0, 7.0], 1.0, [2, 2], 57.0, 300.0, 40.0],
 	]
 	var bad: Array = []
 	var told: Array = []
@@ -1623,7 +1693,13 @@ func auto_picture() -> void:
 		while now < 1200.0:
 			var hot: float = d[5] if now > 360.0 else 1.0
 			var ms := maxf((d[2][t.level] + d[3][t.level] * t.scale * t.scale) * hot, d[4][t.level] * (1.0 + (hot - 1.0) * 0.4)) * rng.randf_range(0.93, 1.07)
-			ms = maxf(ms, 1000.0 / t.goal()) + (rng.randf_range(20.0, 90.0) if rng.randf() < 0.01 else 0.0)
+			var saver: bool = d.size() > 8 and now < float(d[8])
+			ms = maxf(ms, 1000.0 / AutoTune.CAP[t.level]) + (rng.randf_range(20.0, 90.0) if rng.randf() < 0.01 else 0.0)
+			if saver:
+				ms = maxf(ms, 1000.0 / float(d[9]) * rng.randf_range(0.96, 1.04))
+				if now > 60.0 and t.scale < AutoTune.START[t.level] - 0.01:
+					bad.append("%s: %d%%" % [d[0], roundi(t.scale * 100.0)])
+					break
 			now += ms / 1000.0
 			if not t.frame(ms / 1000.0).is_empty() and now > 600.0:
 				late_steps += 1

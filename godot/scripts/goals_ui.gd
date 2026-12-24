@@ -272,7 +272,8 @@ func show_tab(t: int) -> void:
 func refresh(s: CitySimulation) -> void:
 	if s == null:
 		return
-	if window.visible:
+	# (new controls under a finger that is down would swallow the click)
+	if window.visible and not (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and window.get_global_rect().has_point(window.get_global_mouse_position())):
 		_pts_lbl.text = "발전 점수 %d" % CityGrowth.points(s)
 		match tab:
 			0: _fill_plan()

@@ -19,7 +19,8 @@ static func suffers(b: Dictionary) -> bool:
 static func homes(sim: CitySimulation) -> Array:
 	var out: Array = []
 	for b in sim.buildings:
-		if CitySimulation.is_res_type(b["type"]) and suffers(b):
+		var probs = b.get("problems")        # (nearly always none)
+		if probs != null and not probs.is_empty() and CitySimulation.is_res_type(b["type"]) and suffers(b):
 			out.append(b)
 			if out.size() >= MOST_HOMES:
 				break
@@ -36,6 +37,16 @@ static func reach(sim: CitySimulation, b: Dictionary) -> Array:
 	var sp: Dictionary = CitySimulation.BUILDING_SPECS[b["type"]]
 	return [float(sp.get("nimby", 240.0)), float(sp["poll"])] if sp.has("poll") else []
 
+# The longest way that any smoke goes
+static var _far := 0.0
+static func farthest() -> float:
+	if _far == 0.0:
+		_far = 170.0
+		for sp in CitySimulation.BUILDING_SPECS.values():
+			if sp.has("poll"):
+				_far = maxf(_far, float(sp.get("nimby", 240.0)))
+	return _far
+
 # What the homes suffer from: {"src": [{"b", "r", "s", "hurt"}...] strongest first, "links": per source {home: amount}, "sum": per home}
 static func trace(sim: CitySimulation, sick: Array) -> Dictionary:
 	var sum := PackedFloat32Array()
@@ -46,18 +57,23 @@ static func trace(sim: CitySimulation, sick: Array) -> Dictionary:
 	# homes by square, so that a source only looks at those nearby
 	const SQ := 120.0
 	var grid := {}
+	var box := Rect2(sick[0]["pos"].x, sick[0]["pos"].z, 0, 0)
 	for i in range(sick.size()):
 		var p: Vector3 = sick[i]["pos"]
+		box = box.expand(Vector2(p.x, p.z))
 		var key := Vector2i(int(p.x / SQ), int(p.z / SQ))
 		if not grid.has(key):
 			grid[key] = []
 		grid[key].append(i)
-	for b in sim.buildings:
+	box = box.grow(farthest())
+	for b in sim.smokers:
+		var bp: Vector3 = b["pos"]
+		if not box.has_point(Vector2(bp.x, bp.z)):
+			continue
 		var rs := reach(sim, b)
 		if rs.is_empty():
 			continue
 		var r: float = rs[0]
-		var bp: Vector3 = b["pos"]
 		var links := {}
 		var hurt := 0.0
 		for gx in range(int((bp.x - r) / SQ), int((bp.x + r) / SQ) + 1):
@@ -77,7 +93,8 @@ static func trace(sim: CitySimulation, sick: Array) -> Dictionary:
 	return {"src": src, "sum": sum}
 
 # The filters that free these homes at the least expense:
-#   {"fit": [building ids], "cost": ₩, "solved": homes that breathe again, "of": homes, "others": other sources by type}
+#   {"fit": [building ids], "cost": ₩, "solved": homes that breathe again, "of": homes, "others": other sources by type,
+#    "src": all sources, see trace()}
 # With a budget it stops at what the city can pay.
 static func plan(sim: CitySimulation, sick: Array, budget: int = -1) -> Dictionary:
 	var t := trace(sim, sick)
@@ -127,7 +144,7 @@ static func plan(sim: CitySimulation, sick: Array, budget: int = -1) -> Dictiona
 	var solved := 0
 	for v in sum:
 		solved += int(v <= goal + 0.02)
-	return {"fit": fit, "cost": cost, "solved": solved, "of": sick.size(), "others": others}
+	return {"fit": fit, "cost": cost, "solved": solved, "of": sick.size(), "others": others, "src": t["src"]}
 
 static func _gain(s: Dictionary, sum: PackedFloat32Array, goal: float) -> float:
 	var g := 0.0

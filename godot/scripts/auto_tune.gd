@@ -19,6 +19,7 @@ var scale := 0.5
 var want := -1                 # a better level for the next city, -1: none
 var ceiling := TOP             # the highest level that has not failed on this phone
 var refresh := 60.0            # of the screen
+var held := 0.0                # frames per second that something outside the game allows (a battery saver), 0: nothing
 var fps := 0.0                 # in the last window
 var steps := 0
 
@@ -33,6 +34,7 @@ var _patience := 45.0
 var _blind := 0.0              # the picture is not what takes the time: leave it alone for so long
 var _blind_for := 150.0
 var _misses := 0
+var _spread := 9.0             # how unevenly the frames of the last window came
 
 # Where to begin, by the name of the graphics chip and the memory (bytes)
 static func tier(gpu: String, ram: int = 0) -> int:
@@ -79,6 +81,7 @@ func begin(q: int, sharp: float = 0.0) -> void:
 	_late = 0
 	_misses = 0
 	_blind = 0.0
+	held = 0.0
 	rest(5.0)
 
 # Loading, coming back from another app: the next seconds say nothing
@@ -88,7 +91,13 @@ func rest(sec: float) -> void:
 	_time = 0.0
 
 func goal() -> float:
-	return minf(CAP[level], refresh) if refresh > 20.0 else CAP[level]
+	var g: float = minf(CAP[level], refresh) if refresh > 20.0 else CAP[level]
+	return minf(g, held) if held > 0.0 else g
+
+# Frames that come like clockwork at a usual rate, whatever the resolution: the phone itself holds the game back. Then a
+# coarser picture is no use, and the lowest level would be a poor joke on a strong phone that saves its battery.
+func _capped() -> bool:
+	return _spread < 1.25 and [30.0, 40.0, 45.0, 48.0].any(func(c): return absf(fps - c) < c * 0.03)
 
 # One frame that took `sec`. Says what to change: {}, {"scale"} or {"level", "scale"}
 func frame(sec: float) -> Dictionary:
@@ -109,8 +118,11 @@ func frame(sec: float) -> Dictionary:
 	for i in range(n):
 		sum += _frames[i]
 	fps = float(n) / sum
+	_spread = _frames[int(float(_frames.size()) * 0.9)] / maxf(0.0001, _frames[int(float(_frames.size()) * 0.1)])
 	_frames.clear()
 	_time = 0.0
+	if held > 0.0 and fps > held * 1.12:
+		held = 0.0             # (let go again)
 	return _judge(fps / goal())
 
 func _judge(r: float) -> Dictionary:
@@ -125,6 +137,11 @@ func _judge(r: float) -> Dictionary:
 				return _sharpness(t["from"])
 		elif r < 0.90 and fps < float(t["fps"]) * 1.05:
 			_misses += 1
+			if _capped() and (_misses >= 2 or scale <= LO[level] + 0.005):
+				_misses = 0
+				_late = 0
+				held = fps
+				return _sharpness(t["first"])
 			if _misses >= 2:
 				_misses = 0
 				_blind = _blind_for
@@ -148,11 +165,11 @@ func _judge(r: float) -> Dictionary:
 		begin(level - 1)
 		steps += 1
 		return {"level": level, "scale": scale}
-	if _good >= 4 and _hold <= 0.0 and scale < HI[level] - 0.005:
+	if _good >= 4 and _hold <= 0.0 and scale < HI[level] - 0.005 and held <= 0.0:
 		_trial = {"up": true, "from": scale, "fps": fps}
 		_good = 2
 		return _sharpness(minf(HI[level], scale * 1.10))
-	if _good >= 8 and scale >= HI[level] - 0.005 and level < mini(ceiling, TOP):
+	if _good >= 8 and scale >= HI[level] - 0.005 and level < mini(ceiling, TOP) and held <= 0.0:
 		want = level + 1
 	elif _late >= 3:
 		want = -1

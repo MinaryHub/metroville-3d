@@ -9,22 +9,33 @@ signal go_requested(go: Dictionary)          # see CityAdvisor
 
 const TEX := 96                              # pixels of one badge in the sheet
 const LOOK_MS := 900                         # rest between two looks round the city
+const LOOK_USEC := 1200                      # of a frame spent on looking
+const AT_ONCE := 300                         # so many troubled houses are put in groups on the spot, more on another thread
+const SQUARE := 1024.0                       # the groups by squares, to pass over those out of sight
+const CROWD := 48                            # more badges than this on the screen: larger groups
 
 var hud: SkylinesHUD
 var sim: CitySimulation
 var cam: SkylinesCamera
 var renderer: CityRenderer
 var radius := 15.0
-# the look round the city, a few hundred buildings per frame
+# the look round the city, a few hundred or thousand buildings per frame
 var _scan: Array = []
 var _scan_i := -1
 var _next: Array = []
-var _next_sig := 0
+var _next_sigs := {}
 var _next_look := 0
 var _list: Array = []                        # [kind, pos, bid] of the last complete look
-var _sig := -1
+var _sigs := {}                              # kind -> number that changes with the houses that have this trouble
 # groups on the ground, badges on the screen
 var _groups: Array = []
+var _squares := {}                           # square -> numbers in _groups
+var _work := -1                              # the thread that is grouping, and what it hands over
+var _made: Array = []
+var _bin := -1                               # the thread that throws things away
+var _old: Array = []                         # what waits for it
+var _coarser := 0                            # steps added to _level because of a crowd,
+var _crowd := [Vector3.INF, 0]               # where that was, and how many houses were in trouble
 var _level := -99                            # step of the raster, see _cell()
 var _regroup := true
 var _near := Vector3.INF                     # where the camera looked when single badges were chosen
@@ -42,7 +53,13 @@ var _card_ids: Array = []
 var _card_src: Array = []
 var _card_pos := Vector3.INF
 var _card_box: VBoxContainer
-var _card_sig := ""
+var _card_title: Label
+var _card_lines: Array[Label] = []
+var _card_btns: Array[Button] = []
+var _card_acts: Array = []                   # what the buttons do
+var _card_form: Array = []                   # number of lines, kinds of buttons: new controls only when this changes
+var _card_sig := []                          # houses and pollution maps when it was written,
+var _card_due := 0                           # and when it may be written again
 
 func setup(h: SkylinesHUD, s: CitySimulation, c: SkylinesCamera, r: CityRenderer) -> void:
 	hud = h
@@ -55,7 +72,18 @@ func setup(h: SkylinesHUD, s: CitySimulation, c: SkylinesCamera, r: CityRenderer
 	radius = 20.0 if hud.compact else 15.0
 	hud._root.add_child(self)
 	hud._root.move_child(self, 0)
-	sim.world_changed.connect(func(): _list.clear(); _groups.clear(); _shown.clear(); _scan_i = -1; _next_look = 0; _sig = -1; close(); queue_redraw())
+	sim.world_changed.connect(func():
+		_stop_work()
+		_list = []
+		_groups = []
+		_squares = {}
+		_shown = []
+		_coarser = 0
+		_scan_i = -1
+		_next_look = 0
+		_sigs = {}
+		close()
+		queue_redraw())
 	sim.building_removed.connect(func(_bid): _next_look = mini(_next_look, Time.get_ticks_msec() + 150))
 	if _task < 0 and _sheet == null:
 		_task = WorkerThreadPool.add_task(func(): _painted = _paint())
@@ -72,6 +100,7 @@ static func _paint() -> Image:
 	return img
 
 func _exit_tree() -> void:
+	_stop_work()
 	if _task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
@@ -95,8 +124,9 @@ func _process(_dt: float) -> void:
 			close()
 	if not on:
 		return
-	look(maxi(150, sim.buildings.size() / 14))
+	look()
 	place()
+	_empty_bin()
 	var h := -1
 	if not hud._touch_ui and not _shown.is_empty():
 		var m := get_viewport().get_mouse_position()
@@ -108,8 +138,9 @@ func _process(_dt: float) -> void:
 	if card.visible:
 		_tend_card()
 
-# Goes on with the look round the city by so many buildings
-func look(n: int) -> void:
+# Goes on with the look round the city, for a little while of this frame (usec 0: to the end)
+func look(usec: int = LOOK_USEC) -> void:
+	var t0 := Time.get_ticks_usec()
 	var now := Time.get_ticks_msec()
 	if _scan_i < 0:
 		if now < _next_look:
@@ -117,22 +148,27 @@ func look(n: int) -> void:
 		_scan = sim.buildings.duplicate()      # (buildings may come and go meanwhile)
 		_scan_i = 0
 		_next = []
-		_next_sig = 7
-	var end := mini(_scan.size(), _scan_i + n)
-	for i in range(_scan_i, end):
-		var b: Dictionary = _scan[i]
-		var k := CityAlerts.kind_of(b)
-		if k != "":
-			var p: Vector3 = b["pos"]
-			_next.append([k, Vector3(p.x, p.y + float(b["h"]) + 5.0, p.z), int(b["id"])])
-			_next_sig = hash([_next_sig, int(b["id"]), k])
-	_scan_i = end
-	if end >= _scan.size():
+		_next_sigs = {}
+	var end := _scan.size()
+	while _scan_i < end:
+		var b: Dictionary = _scan[_scan_i]
+		_scan_i += 1
+		var probs = b.get("problems")      # (nearly every building is fine: those have to be passed over quickly)
+		if b["status"] != "active" or not b["has_power"] or not b["has_water"] or (probs != null and not probs.is_empty()):
+			var k := CityAlerts.kind_of(b)
+			if k != "":
+				var p: Vector3 = b["pos"]
+				_next.append([k, Vector3(p.x, p.y + float(b["h"]) + 5.0, p.z), int(b["id"])])
+				_next_sigs[k] = hash([_next_sigs.get(k, 7), int(b["id"])])
+		if usec > 0 and _scan_i % 32 == 0 and Time.get_ticks_usec() - t0 > usec:
+			break
+	if _scan_i >= end:
 		_scan_i = -1
 		_scan = []
 		_next_look = now + LOOK_MS
-		if _next_sig != _sig:
-			_sig = _next_sig
+		if _next_sigs != _sigs:
+			_sigs = _next_sigs
+			_drop(_list)
 			_list = _next
 			_regroup = true
 
@@ -143,7 +179,7 @@ static func cell_for(level: int) -> float:
 func _pick_level() -> void:
 	var h := maxf(1.0, get_viewport_rect().size.y)
 	var m_per_px := 2.0 * cam.distance * tan(deg_to_rad(cam.fov * 0.5)) / h
-	var want := log(maxf(0.01, m_per_px * radius * 4.2) / 14.0) / log(2.0)
+	var want := maxf(0.0, log(maxf(0.01, m_per_px * radius * 4.2) / 14.0) / log(2.0))
 	if absf(want - float(_level)) > 0.68:      # (no flicker between two steps)
 		_level = maxi(0, int(round(want)))
 		_regroup = true
@@ -151,17 +187,26 @@ func _pick_level() -> void:
 # Badges on the screen: once per frame while anything moves
 func place(force: bool = false) -> void:
 	_pick_level()
-	if _level == 0 and Vector2(cam.target.x - _near.x, cam.target.z - _near.z).length() > 180.0:
+	var lv := _level + _coarser
+	if lv == 0 and Vector2(cam.target.x - _near.x, cam.target.z - _near.z).length() > 180.0:
 		_regroup = true
-	if _regroup:
-		_regroup = false
-		var src := _list
-		if _level == 0:
-			_near = cam.target
-			var r := maxf(500.0, cam.distance * 3.0)
-			src = _list.filter(func(e): return absf(e[1].x - _near.x) < r and absf(e[1].z - _near.z) < r)
-		_groups = CityAlerts.group(src, cell_for(_level))
+	if _work >= 0 and WorkerThreadPool.is_task_completed(_work):
+		WorkerThreadPool.wait_for_task_completion(_work)
+		_work = -1
+		_take(_made)
 		force = true
+	if _regroup and _work < 0:
+		_regroup = false
+		_near = cam.target
+		var src := _list
+		var cell := cell_for(lv)
+		var from := _near
+		var r := maxf(500.0, cam.distance * 3.0) if lv == 0 else INF
+		if src.size() <= AT_ONCE:
+			_take(_sort_out(src, cell, from, r))
+			force = true
+		else:                          # (the old badges stay until the new ones are ready)
+			_work = WorkerThreadPool.add_task(func(): _made = _sort_out(src, cell, from, r))
 	var xf := cam.global_transform
 	if not force and xf.is_equal_approx(_xf):
 		return
@@ -172,6 +217,79 @@ func place(force: bool = false) -> void:
 		_merge(xf)
 	if had + _shown.size() > 0:
 		queue_redraw()
+	if _work < 0 and not _regroup:
+		if _shown.size() > CROWD and _coarser < 4:
+			_coarser += 1
+			_crowd = [xf.origin, _list.size()]
+			_regroup = true
+		elif _coarser > 0 and _shown.size() < CROWD / 6 and (_list.size() < int(_crowd[1]) * 0.6 or (_crowd[0] as Vector3).distance_to(xf.origin) > cam.distance * 0.2):
+			_coarser -= 1          # (not where it was too crowded a moment ago)
+			_regroup = true
+
+# [groups, their numbers by square]; may run on another thread
+static func _sort_out(src: Array, cell: float, from: Vector3, r: float) -> Array:
+	if r < INF:
+		src = src.filter(func(e): return absf(e[1].x - from.x) < r and absf(e[1].z - from.z) < r)
+	var gs := CityAlerts.group(src, cell)
+	var by := {}
+	for i in range(gs.size()):
+		var p: Vector3 = gs[i]["pos"]
+		var k := Vector2i(int(floor(p.x / SQUARE)), int(floor(p.z / SQUARE)))
+		if not by.has(k):
+			by[k] = []
+		(by[k] as Array).append(i)
+	return [gs, by]
+
+func _take(made: Array) -> void:
+	_drop(_groups)
+	_groups = made[0]
+	_squares = made[1]
+
+# Thousands of little arrays: even throwing them away would hold up a frame. (_empty_bin sees to it when nobody reads
+# them any more: the thread that groups holds on to the list it was given.)
+func _drop(old: Array) -> void:
+	if old.size() >= 600:
+		_old.append(old)
+
+func _empty_bin() -> void:
+	if _bin >= 0:
+		if not WorkerThreadPool.is_task_completed(_bin):
+			return
+		WorkerThreadPool.wait_for_task_completion(_bin)
+		_bin = -1
+	if _work < 0 and not _old.is_empty():
+		var out := _old
+		_old = []
+		_bin = WorkerThreadPool.add_task(func():
+			for a in out:
+				(a as Array).clear())
+
+func _stop_work() -> void:
+	for id in [_work, _bin]:
+		if id >= 0:
+			WorkerThreadPool.wait_for_task_completion(id)
+	_work = -1
+	_bin = -1
+
+# Numbers of the groups that may be on the screen, the largest first
+func _in_sight() -> PackedInt32Array:
+	var out := PackedInt32Array()
+	if _squares.size() <= 2:
+		for k in _squares:
+			out.append_array(PackedInt32Array(_squares[k]))
+	else:
+		var planes := cam.get_frustum()
+		for k in _squares:
+			var c := Vector3((float(k.x) + 0.5) * SQUARE, 100.0, (float(k.y) + 0.5) * SQUARE)
+			var gone := false
+			for pl in planes:
+				if (pl as Plane).distance_to(c) > SQUARE * 0.71 + 400.0:
+					gone = true
+					break
+			if not gone:
+				out.append_array(PackedInt32Array(_squares[k]))
+	out.sort()
+	return out
 
 # Badges of one trouble that would touch on the screen become one; different ones stand close together
 const ASIDE := [Vector2(0, 0), Vector2(2.05, 0), Vector2(-2.05, 0), Vector2(1.03, 1.8), Vector2(-1.03, 1.8), Vector2(1.03, -1.8), Vector2(-1.03, -1.8),
@@ -182,7 +300,8 @@ func _merge(xf: Transform3D) -> void:
 	var taken := {}                  # square of the screen -> badges
 	var fwd := -xf.basis.z
 	var far_lim := cam.far * 0.9
-	for g in _groups:
+	for gi in _in_sight():
+		var g: Dictionary = _groups[gi]
 		var p: Vector3 = g["pos"]
 		var depth := (p - xf.origin).dot(fwd)
 		if depth < 2.0 or depth > far_lim:
@@ -333,7 +452,9 @@ func open(kind: String, ids: Array, pos: Vector3) -> void:
 	_card_kind = kind
 	_card_ids = ids
 	_card_pos = pos
-	_card_sig = ""
+	_card_form = []
+	_card_due = 0
+	_card_sig = []
 	card.visible = true
 	_tend_card()
 	queue_redraw()
@@ -344,7 +465,8 @@ func open_for(b: Dictionary) -> void:
 	if kind == "":
 		return
 	var ids: Array = [int(b["id"])]
-	for g in CityAlerts.group(_list.filter(func(e): return e[0] == kind), 180.0):
+	var at: Vector3 = b["pos"]
+	for g in CityAlerts.group(_list.filter(func(e): return e[0] == kind and absf(e[1].x - at.x) < 500.0 and absf(e[1].z - at.z) < 500.0), 180.0):
 		if (g["ids"] as Array).has(int(b["id"])):
 			ids = g["ids"]
 	open(kind, ids, b["pos"] + Vector3(0, float(b["h"]) + 5.0, 0))
@@ -367,22 +489,51 @@ func _tend_card() -> void:
 	if hud._has_blocking_panel_open():
 		close()
 		return
-	var sig := "%d|%d" % [_sig, int(sim.state["treasury"]) / 500]
-	if sig != _card_sig:
-		_card_sig = sig
-		_fill_card()
+	var held := _card_btns.any(func(b): return b.is_pressed())      # (nothing changes under the finger)
+	if Time.get_ticks_msec() >= _card_due and not held:
+		var sig := [_sigs.get(_card_kind, 0), sim.maps_version]
+		if _card_kind != "pollution" or sig != _card_sig:
+			_card_sig = sig
+			_fill_card()
+			if not card.visible:
+				return
+	if not held:
+		for i in range(_card_btns.size()):
+			var poor := int(_card_acts[i].get("cost", 0)) > int(sim.state["treasury"])
+			var t: String = _card_acts[i]["text"] + ("  (자금 부족)" if poor else "")
+			if _card_btns[i].text != t:
+				_card_btns[i].text = t
+			_card_btns[i].disabled = poor
+	var need := card.get_combined_minimum_size()
+	if card.size != need:
+		card.size = need
 	_put_card()
 
 func _fill_card() -> void:
+	var t0 := Time.get_ticks_usec()
 	var e := CityAlerts.explain(sim, _card_kind, _card_ids)
+	# (the filters of a metropolis take a while to work out: the longer, the less often)
+	_card_due = Time.get_ticks_msec() + clampi((Time.get_ticks_usec() - t0) / 12, 700, 6000)
 	if int(e["n"]) == 0:
 		close()
 		hud.toast("해결되었습니다 · %s" % CityAlerts.KINDS[_card_kind][0])
 		return
 	_card_src = e.get("src", [])
+	_card_acts = e["acts"]
+	var form := [(e["lines"] as Array).size()] + _card_acts.map(func(a): return bool(a.get("main", false)))
+	if form != _card_form:
+		_card_form = form
+		_make_rows()
+	_card_title.text = e["title"]
+	for i in range(_card_lines.size()):
+		_card_lines[i].text = e["lines"][i]
+
+func _make_rows() -> void:
 	for c in _card_box.get_children():
 		_card_box.remove_child(c)
 		c.queue_free()
+	_card_lines.clear()
+	_card_btns.clear()
 	var wide := 340.0 if not hud.compact else minf(560.0, get_viewport_rect().size.x - 60.0)
 	var up := 4 if hud.compact else 0
 	var head := HBoxContainer.new()
@@ -399,30 +550,27 @@ func _fill_card() -> void:
 		pic.custom_minimum_size = Vector2(30, 30)
 		pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		head.add_child(pic)
-	var title := hud._label(e["title"], 16 + up)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	head.add_child(title)
+	_card_title = hud._label("", 16 + up)
+	_card_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(_card_title)
 	var x := hud._icon_btn("close", Vector2(32, 32) if not hud.compact else Vector2(42, 42), "닫기")
 	x.pressed.connect(close)
 	head.add_child(x)
-	for l in e["lines"]:
-		var t := hud._label(l, 13 + up, Color(0.86, 0.92, 0.98))
+	for i in range(int(_card_form[0])):
+		var t := hud._label("", 13 + up, Color(0.86, 0.92, 0.98))
 		t.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		t.custom_minimum_size.x = wide
 		_card_box.add_child(t)
-	for a in e["acts"]:
+		_card_lines.append(t)
+	for i in range(_card_acts.size()):
 		var b := Button.new()
-		b.text = a["text"]
 		b.focus_mode = Control.FOCUS_NONE
 		b.custom_minimum_size = Vector2(wide, 42 if not hud.compact else 50)
 		b.add_theme_font_size_override("font_size", 14 + up)
-		hud._style_btn(b, Color(0.08, 0.48, 0.32) if a.get("main", false) else SkylinesHUD.BTN_BG, 9)
-		if int(a.get("cost", 0)) > int(sim.state["treasury"]):
-			b.disabled = true
-			b.text += "  (자금 부족)"
-		b.pressed.connect(_do.bind(a))
+		hud._style_btn(b, Color(0.08, 0.48, 0.32) if _card_form[i + 1] else SkylinesHUD.BTN_BG, 9)
+		b.pressed.connect(func(): _do(_card_acts[i]))
 		_card_box.add_child(b)
-	card.reset_size()
+		_card_btns.append(b)
 
 func _do(a: Dictionary) -> void:
 	hud.ui_clicked.emit()

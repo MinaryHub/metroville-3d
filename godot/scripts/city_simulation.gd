@@ -257,6 +257,7 @@ var rng := RandomNumberGenerator.new()
 var _maps_buf: PackedFloat32Array = PackedFloat32Array()
 var _maps_new: PackedFloat32Array = PackedFloat32Array()   # being filled by _recompute_maps
 var maps_version: int = 0
+var smokers: Array = []              # the buildings that spread the pollution in the current maps
 var owned_tiles: Dictionary = {}     # Vector2i -> true
 var metro_lines: Array = []          # {id, name, color, stations: [bid]}
 var bus_lines: Array = []            # {id, name, color, stops: [Vector3], nodes, segs, length, ok}
@@ -395,6 +396,7 @@ func _reset_state() -> void:
 	GameModes.init_state(state)
 	CityPolitics.init_state(state)
 	perks = {}
+	smokers = []
 
 func _h(x: float, z: float) -> Vector3:
 	return Vector3(x, TerrainField.sample_height(x, z) + 0.22, z)
@@ -2030,6 +2032,7 @@ func _recompute_maps() -> void:
 	_maps_new.fill(0.0)
 	_maps_dirty = false
 	var n_it := 0
+	var smoke: Array = []
 	var lo := Vector2(INF, INF)
 	var hi := Vector2(-INF, -INF)
 	for b in buildings:
@@ -2047,12 +2050,15 @@ func _recompute_maps() -> void:
 			_splat(key, bp, float(spec["radius"]) * float(state.get("svc_scale", 1.0)) * budget_reach(budget_cat(b["type"])) * (1.0 + perk("reach")), 1.0 if key != "park" else (0.7 if b["type"] == "park" else 1.0), key == "park")
 		if b["type"] == "ind" and b["status"] == "active":
 			_splat("poll", bp, 70.0 + 10.0 * float(b["level"]), 0.32 * _poll_mult(b), true)
+			smoke.append(b)
 		if spec.has("nimby") and b["status"] == "active":
 			_splat("nimby", bp, spec["nimby"], 1.0, false)
 		if b["type"] == "incinerator" and b["status"] == "active":
 			_splat("poll", bp, 170.0, 0.22, true)
+			smoke.append(b)
 		if spec.has("poll") and b["status"] == "active":
 			_splat("poll", bp, float(spec.get("nimby", 240.0)), float(spec["poll"]), true)
+			smoke.append(b)
 		if b.get("hagwon", false):
 			_splat("hakwon", bp, 300.0, 0.55, true)
 	await _splat_transit()
@@ -2076,6 +2082,7 @@ func _recompute_maps() -> void:
 	var done := _maps_new
 	_maps_new = _maps_buf
 	_maps_buf = done
+	smokers = smoke
 	maps_version += 1
 
 # ---------------------------------------------------------------------------

@@ -8,12 +8,12 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 210
+const EXPECTED_CHECKS := 211
 const SECTIONS := ["demo_city", "bank", "council", "districts_and_hanok", "utility_lines",
 	"fire_dispatch", "traffic", "traffic_manners", "commute", "dust_scenario", "save_roundtrip",
 	"backup_and_restore", "stage1_controls", "audio_synth", "mobile_large_city", "stage3_diagnostics_and_transit",
 	"road_craft_and_ux", "stage4_landscape_and_variety", "signs_and_city_scale", "surface_shading", "map_pieces", "city_simulator_lab", "ai_tools",
-	"phone_layout", "growth_plan", "national_projects", "wide_sites", "awards_and_rank", "late_money", "elections", "extensions", "clean_air", "map_alerts", "near_models", "auto_picture", "modes_and_daily", "front_end", "camera_feel", "sliced_ticks", "big_city_frames", "uiwang_map", "newyork_map", "seoul_map"]
+	"phone_layout", "growth_plan", "national_projects", "wide_sites", "awards_and_rank", "late_money", "elections", "extensions", "clean_air", "map_alerts", "near_models", "auto_picture", "modes_and_daily", "front_end", "windows_icon", "camera_feel", "sliced_ticks", "big_city_frames", "uiwang_map", "newyork_map", "seoul_map"]
 
 func check(name: String, ok: bool, info: String = "") -> void:
 	if ok:
@@ -2015,6 +2015,19 @@ func icon_names() -> Dictionary:
 		for k in m.get_string(1).split(","):
 			out[k.strip_edges().trim_prefix("\"").trim_suffix("\"")] = true
 	return out
+
+# The icon of the Windows program and its installer: every size a picture of its own, drawn from icon.svg
+func windows_icon() -> void:
+	var ico: PackedByteArray = load("res://tools/make_icon.gd").make(FileAccess.get_file_as_string("res://icon.svg"))
+	var sizes: Array = []
+	if ico.size() > 6 and ico.decode_u16(2) == 1:
+		for i in range(ico.decode_u16(4)):
+			var at := 6 + 16 * i
+			var from := ico.decode_u32(at + 12)
+			var img := Image.new()
+			if img.load_png_from_buffer(ico.slice(from, from + ico.decode_u32(at + 8))) == OK and not img.is_invisible() and img.get_width() == img.get_height() and img.get_width() % 256 == ico[at]:
+				sizes.append(img.get_width())
+	check("release.windows_icon", sizes == [16, 32, 48, 64, 128, 256], str(sizes))
 
 # The camera keeps hold of the ground: what is under the pointer stays there while zooming and dragging
 func camera_feel() -> void:

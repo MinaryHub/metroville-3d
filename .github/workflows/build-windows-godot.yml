@@ -19,6 +19,10 @@ jobs:
     env:
       GODOT_VERSION: 4.3-stable
       GODOT_TPL_DIR: 4.3.stable
+      # rcedit (github.com/electron/rcedit, MIT) writes the icon and the version into Metroville3D.exe; Godot calls it
+      # during the export. Pinned: a download with any other digest stops the build.
+      RCEDIT_VERSION: v2.0.0
+      RCEDIT_SHA256: 3e7801db1a5edbec91b49a24a094aad776cb4515488ea5a4ca2289c400eade2a
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,6 +40,14 @@ jobs:
           Expand-Archive -Path C:\godot\templates.zip -DestinationPath C:\godot\tpl_extract -Force
           Copy-Item -Path C:\godot\tpl_extract\templates\* -Destination $tplDir -Recurse -Force
 
+      - name: Download rcedit
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/electron/rcedit/releases/download/$env:RCEDIT_VERSION/rcedit-x64.exe" -OutFile C:\godot\rcedit.exe
+          $sha = (Get-FileHash C:\godot\rcedit.exe -Algorithm SHA256).Hash.ToLower()
+          if ($sha -ne $env:RCEDIT_SHA256) { throw "rcedit $($env:RCEDIT_VERSION) has an unexpected SHA-256: $sha" }
+          "C:\godot" | Out-File -FilePath $env:GITHUB_PATH -Append      # (Godot looks for it on the PATH)
+
       - name: Resolve game version (project.godot) & sync presets
         shell: pwsh
         run: |
@@ -44,6 +56,7 @@ jobs:
           $p = $ver.Split('.')
           $code = [int]$p[0] * 10000 + [int]$p[1] * 100 + [int]$p[2]
           (Get-Content godot\export_presets.cfg -Raw) `
+            -replace 'application/icon="[^"]*"', 'application/icon="res://builds/metroville.ico"' `
             -replace 'application/file_version="[^"]*"', "application/file_version=""$ver.0""" `
             -replace 'application/product_version="[^"]*"', "application/product_version=""$ver.0""" `
             -replace 'version/name="[^"]*"', "version/name=""$ver""" `
@@ -67,6 +80,7 @@ jobs:
           $godot = "C:\godot\Godot_v$($env:GODOT_VERSION)_win64_console.exe"
           New-Item -ItemType Directory -Force -Path godot\builds\windows | Out-Null
           & $godot --headless --path godot --import --quit
+          & $godot --headless --path godot -s res://tools/make_icon.gd -- builds/metroville.ico
           & $godot --headless --path godot --export-release "Windows Desktop" "builds/windows/Metroville3D.exe"
           if (!(Test-Path "godot\builds\windows\Metroville3D.exe")) {
             throw "Failed to export godot\builds\windows\Metroville3D.exe"
@@ -91,6 +105,38 @@ jobs:
           }
           Get-ChildItem godot\builds\installer\ | Format-Table Name, Length
 
+      # Godot only warns when it cannot change the .exe, so look at what Windows shows for the finished files
+      - name: Check icon & version of the .exe files
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $want = [System.Drawing.Icon]::new((Resolve-Path godot\builds\metroville.ico).Path, 32, 32).ToBitmap()
+          foreach ($f in "windows\Metroville3D.exe", "installer\Metroville3D-Setup-Windows-x64.exe") {
+            $exe = (Resolve-Path "godot\builds\$f").Path
+            $v = (Get-Item $exe).VersionInfo
+            $ver = "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart)"
+            $got = [System.Drawing.Icon]::ExtractAssociatedIcon($exe).ToBitmap()
+            $off = 0
+            foreach ($x in 0..31) { foreach ($y in 0..31) {
+              $a = $want.GetPixel($x, $y); $b = $got.GetPixel($x, $y)
+              if ($a.A -eq 255 -and [math]::Abs($a.R - $b.R) + [math]::Abs($a.G - $b.G) + [math]::Abs($a.B - $b.B) -gt 12) { $off++ }
+            } }
+            Write-Host "$f : '$($v.FileDescription.Trim())', '$($v.ProductName.Trim())' $ver, $off pixels of the icon differ"
+            if ($ver -ne $env:GAME_VERSION -or $v.ProductName.Trim() -ne "Metroville 3D" -or $off -gt 0) {
+              throw "$f does not carry the game's icon and version"
+            }
+          }
+
+      - name: Start the exported game once (without a window)
+        shell: pwsh
+        run: |
+          $p = Start-Process (Resolve-Path godot\builds\windows\Metroville3D.exe).Path -ArgumentList "--headless", "--quit-after", "60" `
+            -RedirectStandardOutput run.log -RedirectStandardError run.err -PassThru
+          if (!$p.WaitForExit(180000)) { $p.Kill(); throw "Metroville3D.exe did not finish" }
+          $line = Select-String -Path run.log -SimpleMatch "STARTUP_MS" | Select-Object -First 1
+          Write-Host $line.Line
+          if (!$line -or !$line.Line.Contains("(v$env:GAME_VERSION)")) { throw "Metroville3D.exe did not start its city" }
+
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -99,7 +145,9 @@ jobs:
             godot/builds/installer/Metroville3D-Setup-Windows-x64.exe
             godot/builds/installer/Metroville3D-Portable-Windows-x64.zip
 
+      # A run by hand on another branch is a trial: it builds and checks, but publishes nothing
       - name: Publish Direct Download on GitHub Releases
+        if: github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

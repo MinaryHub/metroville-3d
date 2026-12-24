@@ -6,11 +6,14 @@
 #define MyAppPublisher "Metroville Studio"
 #define MyAppURL "https://github.com/knoxxr/metroville-3d"
 #define MyAppExeName "Metroville3D.exe"
+; made from icon.svg by tools\make_icon.gd (the release build does it; without it the installer has the standard icon)
+#define MyAppIcon "..\builds\metroville.ico"
 
 [Setup]
 AppId={{4C9D2A1F-7E31-4B8A-92D5-6F0C8B3A7711}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
@@ -24,6 +27,10 @@ OutputBaseFilename=Metroville3D-Setup-Windows-x64
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+UninstallDisplayIcon={app}\{#MyAppExeName}
+#if FileExists(AddBackslash(SourcePath) + MyAppIcon)
+SetupIconFile={#MyAppIcon}
+#endif
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 

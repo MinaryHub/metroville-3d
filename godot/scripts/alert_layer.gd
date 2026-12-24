@@ -443,6 +443,7 @@ func _build_card() -> void:
 	card = hud._panel(Color(0.045, 0.07, 0.115, 0.97), 14, 12)
 	card.visible = false
 	card.z_index = 34
+	hud.alert_card = card
 	hud._root.add_child(hud._reg(card))
 	_card_box = VBoxContainer.new()
 	_card_box.add_theme_constant_override("separation", 8)
@@ -457,6 +458,7 @@ func open(kind: String, ids: Array, pos: Vector3) -> void:
 	_card_sig = []
 	card.visible = true
 	_tend_card()
+	hud.goals.step_aside()
 	queue_redraw()
 
 # The card for one building, with its neighbours that suffer from the same
@@ -596,7 +598,10 @@ func _put_card() -> void:
 		card.position = Vector2((vp.x - sz.x) * 0.5, vp.y - sz.y - 14.0)
 		return
 	var at := cam.unproject_position(_card_pos) if not cam.is_position_behind(_card_pos) else vp * 0.5
-	var p := at + Vector2(radius + 16.0, -sz.y * 0.5)
-	if p.x + sz.x > vp.x - 12.0:
-		p.x = at.x - radius - 16.0 - sz.x
-	card.position = Vector2(clampf(p.x, 12.0, maxf(12.0, vp.x - sz.x - 12.0)), clampf(p.y, 86.0, maxf(86.0, vp.y - sz.y - 110.0)))
+	var y := clampf(at.y - sz.y * 0.5, 86.0, maxf(86.0, vp.y - sz.y - 110.0))
+	var x := at.x + radius + 16.0
+	var left := at.x - radius - 16.0 - sz.x
+	var todo: Control = hud.goals.card      # (not over the list of things to do either, if there is room on the other side)
+	if x + sz.x > vp.x - 12.0 or left >= 12.0 and todo.visible and y < todo.position.y + todo.size.y and x + sz.x > todo.position.x - 8.0:
+		x = left
+	card.position = Vector2(clampf(x, 12.0, maxf(12.0, vp.x - sz.x - 12.0)), y)

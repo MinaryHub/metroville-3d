@@ -8,7 +8,7 @@ extends SceneTree
 var failures: Array = []
 var passes := 0
 # A check function that dies on a script error never reports; the total catches that
-const EXPECTED_CHECKS := 207
+const EXPECTED_CHECKS := 210
 const SECTIONS := ["demo_city", "bank", "council", "districts_and_hanok", "utility_lines",
 	"fire_dispatch", "traffic", "traffic_manners", "commute", "dust_scenario", "save_roundtrip",
 	"backup_and_restore", "stage1_controls", "audio_synth", "mobile_large_city", "stage3_diagnostics_and_transit",
@@ -1513,6 +1513,27 @@ func map_alerts() -> void:
 	big_blackout(al, cam)
 	check("alerts.badge_card_button", al._shown.size() >= 1 and al._shown.size() < maxi(2, al._list.size()) and spoken <= al._list.size() and not close_by and opened and not missed and not acts.is_empty() and inds_with_filter(sim) > before and not al.card.visible,
 		"%d badges for %d houses, filters %d>%d" % [al._shown.size(), al._list.size(), before, inds_with_filter(sim)])
+	# a banner stands in the middle of the screen, whatever the length of the one before it
+	var off := 0.0
+	var wide: Array = []
+	for s in ["짧은 배너", "앞의 것보다 훨씬 긴 배너 · 득표율 56.2%로 당선되었습니다", "다시 짧게"]:
+		h.goals._ban.visible = false
+		h.goals._ban_queue.clear()
+		h.goals.banner("vote", GoalsUI.GOLD, "", s, "")
+		var ban := h.goals._ban.get_global_rect()
+		off = maxf(off, absf(ban.get_center().x - h._root.get_global_rect().get_center().x))
+		wide.append(roundi(ban.size.x) if h.goals._ban.visible else 0)
+	check("front.banner_in_the_middle", off < 1.0 and wide[0] > 0 and wide[1] > wide[0] + 50 and wide[2] < wide[1] - 50, "%.1f px off, widths %s" % [off, wide])
+	# ... and makes room for the card of a warning; what follows waits until that is closed
+	var was_up := h.goals._ban.visible
+	al._list.append(["garbage", homes[0]["pos"], int(homes[0]["id"])])
+	homes[0]["problems"] = ["garbage"]
+	al.open("garbage", [int(homes[0]["id"])], homes[0]["pos"])
+	h.goals.banner("vote", GoalsUI.GOLD, "", "기다리는 배너", "")
+	var waits: bool = al.card.visible and not h.goals._ban.visible and h.goals._ban_queue.size() == 1
+	al.close()
+	h.goals._next_banner()
+	check("front.banner_waits_for_card", was_up and waits and h.goals._ban.visible and h.goals._ban_title.text == "기다리는 배너", "before %s, waits %s, after %s" % [was_up, waits, h.goals._ban.visible])
 	for n in [h, cam, r]:
 		n.free()
 
@@ -1921,6 +1942,24 @@ func front_end() -> void:
 	var popped := h._toast_box.get_child_count()
 	check("front.news_list", h.feed.list.visible and rows == sim.news.size() and h.feed._line.text == "소식 3" and is_equal_approx((went[0] as Vector3).x, 8002.0) and popped == 1, "%d rows, went to %s, %d pop-ups" % [rows, went[0], popped])
 	h.feed.toggle()
+	# news waits while the goals window is being read, answers to a click there stay off its tabs, and what a banner says
+	# is not said a second time below it
+	h.clear_toasts()
+	h.goals.open(4)
+	sim.push_news("창이 열린 동안 온 소식", Vector3(8000, 20, 8000), -1, "warn")
+	var waits: bool = h._toast_box.get_child_count() == 0
+	h.toast("공약은 3개까지 고를 수 있습니다")
+	var low: bool = h._toast_box.get_child_count() == 1 and h._toast_cc.offset_top > h.goals.window.position.y + h.goals.window.size.y - 100.0
+	h.goals.toggle(4)
+	var said := h._toast_box.find_children("*", "Label", true, false).map(func(l): return l.text)
+	var high: bool = h._toast_cc.offset_top < 110.0
+	h.clear_toasts()
+	h.goals._ban_queue.clear()
+	sim.push_news("시장 선거: 당선", Vector3(8000, 20, 8000), -1, "milestone")
+	sim.vote_held.emit({"year": 2027, "share": 61.0, "win": true, "rival": "한가람", "kept": 1, "of": 2})
+	check("front.messages_keep_clear", waits and low and high and said.has("창이 열린 동안 온 소식") and h._toast_box.get_child_count() == 0 and (h.goals._ban.visible or h.goals._ban_queue.size() == 1),
+		"waits %s, low %s, high %s, %s, %d left" % [waits, low, high, str(said), h._toast_box.get_child_count()])
+	h.goals._ban_queue.clear()
 	# every icon that is asked for by name exists
 	var icons := icon_names()
 	var missing := {}

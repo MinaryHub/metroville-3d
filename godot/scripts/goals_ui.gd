@@ -201,6 +201,7 @@ func _build_window() -> void:
 	window.set_anchors_preset(Control.PRESET_CENTER)
 	window.z_index = 40
 	window.visible = false
+	window.visibility_changed.connect(func(): hud.goals_shown(window.visible))
 	hud.add_side_panel(window)
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 10)
@@ -981,8 +982,7 @@ func _card_allowed() -> bool:
 	return sim != null and not hud._has_blocking_panel_open() and not hud._tut_panel.visible and not hud._ms_panel.visible and (not hud._touch_ui or hud._cur_tool in ["", "inspect"])
 
 func refresh_card() -> void:
-	if _ban.visible and _reading():
-		_hide_banner()
+	step_aside()
 	var ok := _card_allowed()
 	card.visible = ok and _card_open
 	pill.visible = ok and not _card_open
@@ -1107,15 +1107,25 @@ func _build_banner() -> void:
 func banner(icon: String, col: Color, big: String, title: String, line: String, go: Dictionary = {}) -> void:
 	if sim != null and sim.quiet:
 		return
+	hud.drop_new_toasts()
 	_ban_queue.append([icon, col, big, title, line, go])
 	if _ban_queue.size() > 6:
 		_ban_queue.pop_front()
 	if not _ban.visible:
 		_next_banner()
 
+# Where the banner on the screen ends, 0: there is none
+func banner_end() -> float:
+	return 104.0 + _ban.size.y if _ban != null and _ban.visible else 0.0
+
 # A window in the middle of the screen is being read: a banner would lie on top of it
 func _reading() -> bool:
-	return hud._has_blocking_panel_open() and not hud._insp.visible
+	return hud._has_blocking_panel_open() and not hud._insp.visible \
+		or not hud.compact and hud.alert_card != null and hud.alert_card.visible      # (on a phone that one is at the bottom)
+
+func step_aside() -> void:
+	if _ban.visible and _reading():
+		_hide_banner()
 
 func _next_banner() -> void:
 	if _ban_queue.is_empty() or hud._root == null or not hud._root.is_inside_tree():
@@ -1145,7 +1155,11 @@ func _next_banner() -> void:
 	_ban_line.text = e[4]
 	_ban_go = e[5]
 	_ban.reset_size()
+	var half := _ban.size.x * 0.5      # (left to itself, its left edge stays where the banner before had it)
+	_ban.offset_left = -half
+	_ban.offset_right = half
 	_ban.visible = true
+	hud.place_toasts()
 	_ban.modulate = Color(1, 1, 1, 0)
 	_ban.offset_top = 78
 	if _ban_tw != null and _ban_tw.is_valid():

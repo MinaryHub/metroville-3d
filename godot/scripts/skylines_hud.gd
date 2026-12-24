@@ -339,6 +339,8 @@ var _inspected_id: int = -1
 var _tooltip: PanelContainer
 var _tooltip_lbl: Label
 var _toast_box: VBoxContainer
+var _late_news: Array = []         # [text, kind, frame] that came while the goals window was being read
+var alert_card: Control            # cause and cure of a warning on the map (AlertLayer)
 var _ui_font: Font
 var _side_panels: Array[Control] = []
 var _ui_dialogs: Array[Window] = []
@@ -433,12 +435,23 @@ func _sync_status_badges() -> void:
 					iv_nm = str(it[1])
 					break
 			_iv_badge.text = "정보 뷰: %s · [끄기]" % iv_nm
-	if _toast_cc != null:
-		var any_b: bool = (_pause_badge != null and _pause_badge.visible) or (_iv_badge != null and _iv_badge.visible) \
-			or (council != null and council.fiscal_badge != null and (council.issue_badge.visible or council.fiscal_badge.visible))
-		var top_y: float = 98.0 if any_b else 62.0
-		_toast_cc.offset_top = top_y
-		_toast_cc.offset_bottom = top_y
+	place_toasts()
+
+# Messages stand below the upper row, its badges and the banner. Over the goals window they are answers to a click there:
+# at its lower edge, not on its tabs.
+func place_toasts() -> void:
+	if _toast_cc == null:
+		return
+	var y := 62.0
+	if goals.window != null and goals.window.visible:
+		y = goals.window.position.y + goals.window.size.y - 70.0
+	elif goals.banner_end() > 0.0:
+		y = goals.banner_end() + 8.0
+	elif (_pause_badge != null and _pause_badge.visible) or (_iv_badge != null and _iv_badge.visible) \
+			or (council != null and council.fiscal_badge != null and (council.issue_badge.visible or council.fiscal_badge.visible)):
+		y = 98.0
+	_toast_cc.offset_top = y
+	_toast_cc.offset_bottom = y
 
 # Size and scale a panel that has just been shown (outside the tree, e.g. in tests, a default window is assumed)
 func fit_now(p: Control) -> void:
@@ -4109,6 +4122,11 @@ func _on_notify(text: String, kind: String) -> void:
 		return
 	if feed != null and feed.on_list(text):
 		return
+	if goals.window != null and goals.window.visible and _sim != null and not _sim.news.is_empty() and str(_sim.news[0]["text"]) == text:
+		_late_news.append([text, kind, Engine.get_process_frames()])      # (news can wait until the window is closed)
+		if _late_news.size() > 2:
+			_late_news.pop_front()
+		return
 	var p := _panel(Color(0.08, 0.12, 0.18, 0.95), 8, 8)
 	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var col := Color(1.0, 0.55, 0.45) if kind == "error" else (Color(1.0, 0.85, 0.35) if kind == "milestone" else Color(1.0, 0.75, 0.40))
@@ -4116,6 +4134,9 @@ func _on_notify(text: String, kind: String) -> void:
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	l.custom_minimum_size.x = 340
 	p.add_child(l)
+	p.set_meta("frame", Engine.get_process_frames())
+	if _toast_box.get_child_count() == 0:
+		place_toasts()
 	_toast_box.add_child(p)
 	while _toast_box.get_child_count() > 4:
 		var old := _toast_box.get_child(0)
@@ -4125,6 +4146,26 @@ func _on_notify(text: String, kind: String) -> void:
 	tw.tween_interval(3.2 if kind != "milestone" else 6.0)
 	tw.tween_property(p, "modulate:a", 0.0, 0.6)
 	tw.tween_callback(p.queue_free)
+
+# What the news of this very moment said is about to be shown larger, on a banner
+func drop_new_toasts() -> void:
+	var now := Engine.get_process_frames()
+	_late_news = _late_news.filter(func(e): return int(e[2]) != now)
+	for c in _toast_box.get_children():
+		if int(c.get_meta("frame", -1)) == now:
+			_toast_box.remove_child(c)
+			c.queue_free()
+
+# The goals window was opened or closed
+func goals_shown(open: bool) -> void:
+	if open:
+		clear_toasts()
+	place_toasts()
+	if not open:
+		var late := _late_news
+		_late_news = []
+		for e in late:
+			_on_notify(e[0], e[1])
 
 func clear_toasts() -> void:
 	if _toast_box == null:

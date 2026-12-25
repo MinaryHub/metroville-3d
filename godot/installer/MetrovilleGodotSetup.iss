@@ -28,6 +28,8 @@ Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\{#MyAppExeName}
+; Explorer reloads its icons at the end: up to v2.1.0 the shortcuts had the Godot logo, and it remembers that
+ChangesAssociations=yes
 #if FileExists(AddBackslash(SourcePath) + MyAppIcon)
 SetupIconFile={#MyAppIcon}
 #endif

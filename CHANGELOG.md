@@ -13,7 +13,8 @@ Metroville 3D (Godot 에디션)의 변경 기록입니다. [Keep a Changelog](ht
 
 ### 개선 — Windows
 - 게임 실행 파일과 설치 파일에 **메트로빌 3D의 아이콘과 버전**이 들어갑니다. 지금까지는 바탕 화면 바로 가기에 Godot 로고가, 파일 속성과
-  작업 관리자에는 "Godot Engine"이 나왔습니다. Windows의 설치된 앱 목록에도 아이콘이 나옵니다.
+  작업 관리자에는 "Godot Engine"이 나왔습니다. Windows의 설치된 앱 목록에도 아이콘이 나오고, 이미 설치한 PC에서는 업데이트가 끝날 때
+  Windows에 바로 가기 아이콘을 새로 읽도록 알립니다.
 
 ### 빌드
 - Windows 릴리스 빌드에 `rcedit` v2.0.0을 추가했습니다(체크섬이 다르면 빌드를 멈춥니다). 아이콘은 `tools/make_icon.gd`가 `icon.svg`에서 크기별로 그립니다.

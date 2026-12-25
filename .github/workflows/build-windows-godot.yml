@@ -116,13 +116,15 @@ jobs:
             $v = (Get-Item $exe).VersionInfo
             $ver = "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart)"
             $got = [System.Drawing.Icon]::ExtractAssociatedIcon($exe).ToBitmap()
-            $off = 0
+            $n = 0; $off = 0
             foreach ($x in 0..31) { foreach ($y in 0..31) {
               $a = $want.GetPixel($x, $y); $b = $got.GetPixel($x, $y)
-              if ($a.A -eq 255 -and [math]::Abs($a.R - $b.R) + [math]::Abs($a.G - $b.G) + [math]::Abs($a.B - $b.B) -gt 12) { $off++ }
+              if ($a.A -lt 255) { continue }
+              $n++
+              if ([math]::Abs($a.R - $b.R) + [math]::Abs($a.G - $b.G) + [math]::Abs($a.B - $b.B) -gt 12) { $off++ }
             } }
-            Write-Host "$f : '$($v.FileDescription.Trim())', '$($v.ProductName.Trim())' $ver, $off pixels of the icon differ"
-            if ($ver -ne $env:GAME_VERSION -or $v.ProductName.Trim() -ne "Metroville 3D" -or $off -gt 0) {
+            Write-Host "$f : '$($v.FileDescription.Trim())', '$($v.ProductName.Trim())' $ver, $off of $n pixels of the icon differ"
+            if ($ver -ne $env:GAME_VERSION -or $v.ProductName.Trim() -ne "Metroville 3D" -or $n -lt 700 -or $off -gt 0) {
               throw "$f does not carry the game's icon and version"
             }
           }
